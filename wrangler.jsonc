@@ -1,0 +1,25 @@
+{
+  "name": "crab-board",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/", "/privacy", "/j/*", "/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "BoardRoom" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BoardRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["Registry"] }
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "871116741306-jfttfqmqtlngh9t4op3ieqnuj2cnnhrv.apps.googleusercontent.com",
+    "MAX_BOARDS_PER_USER": "5"
+  },
+  "observability": { "enabled": false }
+}

@@ -1,0 +1,9 @@
+# Never commit credentials: these files hold the deploy token and the board keys.
+node_modules/
+.wrangler/
+probe/
+.keys
+.cfenv
+token
+*.log
+.DS_Store
