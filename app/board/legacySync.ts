@@ -1,7 +1,7 @@
 /**
  * v1 WebSocket adapter around SyncEngine.
  *
- * Speaks the same protocol as public/app.js and src/room.js:
+ * Speaks the v1 protocol kept for old tabs and rollback:
  *   - connects to /api/ws?board=<id>[&k=<key>]
  *   - sends whole-drawing { type: "save", elements, files } debounced at 600 ms
  *   - applies init/scene, handles saved/error/deleted/pong

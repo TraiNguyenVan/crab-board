@@ -1,5 +1,5 @@
 /**
- * JSON shapes of the HTTP API, as returned today by src/index.js.
+ * JSON shapes of the HTTP API served by the Worker.
  *
  * Owner: lead. Stage 1 must keep every response byte-compatible with these
  * shapes; later stages only add optional fields.

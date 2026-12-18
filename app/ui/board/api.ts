@@ -1,7 +1,7 @@
 /**
  * Data layer for the board overlay: typed fetch helpers and TanStack Query hooks against
  * the existing API (shared/api.ts). Requests carry ?board=<id> and ?k=<key> when the
- * page was opened with a key link, like crab-ui.js did.
+ * page was opened with a key link.
  */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { BoardMetaResponse, BootConfig, ErrorResponse, InviteResponse, MeResponse, Member, MembersResponse, Role } from "../../../shared/api";
