@@ -1,47 +1,175 @@
-/* Account bar + share panel for Crab Board. Plain DOM, no build step. */
+/* Account menu + share dialog for Crab Board. Plain DOM, no build step, no dependencies. */
 (() => {
   const cfg = window.__CFG || {};
   const board = cfg.board || "board";
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  const bar = document.createElement("div");
-  bar.id = "crab-bar";
-  document.body.appendChild(bar);
+  // ---------------------------------------------------------------- icons (outline, Tabler-style)
+  const ico = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const ICON = {
+    share: ico('<path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0"/><path d="M6 21v-2a4 4 0 0 1 4 -4h3.5"/><path d="M16 19h6"/><path d="M19 16v6"/>'),
+    close: ico('<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>'),
+    copy: ico('<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/>'),
+    link: ico('<path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/>'),
+    trash: ico('<path d="M4 7l16 0"/><path d="M10 11l0 6"/><path d="M14 11l0 6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/>'),
+    boards: ico('<path d="M4 4h6v8h-6z"/><path d="M4 16h6v4h-6z"/><path d="M14 12h6v8h-6z"/><path d="M14 4h6v4h-6z"/>'),
+    logout: ico('<path d="M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2"/><path d="M9 12h12l-3 -3"/><path d="M18 15l3 -3"/>'),
+    login: ico('<path d="M15 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2"/><path d="M21 12h-13l3 -3"/><path d="M11 15l-3 -3"/>'),
+    check: ico('<path d="M5 12l5 5l10 -10"/>'),
+  };
 
-  const panel = document.createElement("div");
-  panel.id = "crab-panel";
-  panel.hidden = true;
-  document.body.appendChild(panel);
+  // ---------------------------------------------------------------- Excalidraw theme -> .crab-dark
+  const root = document.documentElement;
+  let themeEl = null;
+  const syncTheme = () => root.classList.toggle("crab-dark", !!(themeEl && themeEl.classList.contains("theme--dark")));
+  const attachTheme = () => {
+    const el = document.querySelector(".excalidraw");
+    if (!el || el === themeEl) return !!el;
+    themeEl = el;
+    new MutationObserver(syncTheme).observe(el, { attributes: true, attributeFilter: ["class"] });
+    syncTheme();
+    return true;
+  };
+  if (!attachTheme()) {
+    // Excalidraw mounts a moment after the scripts load.
+    const wait = new MutationObserver(() => {
+      if (attachTheme()) wait.disconnect();
+    });
+    wait.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ---------------------------------------------------------------- avatars
+  const PALETTE = ["#6965db", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599", "#d6336c"];
+  const colorFor = (s) => {
+    let h = 0;
+    for (const ch of String(s || "?")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  };
+  const initials = (u) => {
+    const base = String((u && (u.name || u.email)) || "?").split("@")[0].trim();
+    const parts = base.split(/[\s._-]+/).filter(Boolean);
+    return ((parts[0] || "?")[0] + (parts.length > 1 ? parts[1][0] : "")).slice(0, 2);
+  };
+  const avatar = (u, large) =>
+    `<span class="crab-av${large ? " lg" : ""}" style="background:${colorFor(u && (u.email || u.name))}">${esc(initials(u))}${
+      u && u.picture
+        ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`
+        : ""
+    }</span>`;
+
+  // ---------------------------------------------------------------- connection status (read from #hud)
+  const hud = document.getElementById("hud");
+  const readStatus = () => {
+    const text = ((hud && hud.textContent) || "").trim().toLowerCase();
+    const cls = hud ? hud.classList : { contains: () => false };
+    if (cls.contains("off") || text === "reconnecting") return { k: "off", label: "Reconnecting…" };
+    if (cls.contains("ro") || text === "read-only") return { k: "ro", label: "Read-only" };
+    if (text === "error") return { k: "err", label: "Connection error" };
+    if (text === "live" || text === "synced" || text === "saved") return { k: "ok", label: text === "saved" ? "Saved" : "Live" };
+    return { k: "idle", label: "Connecting…" };
+  };
+  if (hud) {
+    new MutationObserver(() => paintStatus()).observe(hud, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+  }
+
+  // ---------------------------------------------------------------- shell
+  const top = document.createElement("div");
+  top.id = "crab-top";
+  document.body.appendChild(top);
+
+  const overlay = document.createElement("div");
+  overlay.className = "crab-overlay";
+  overlay.hidden = true;
+  document.body.appendChild(overlay);
+
+  const toasts = document.createElement("div");
+  toasts.id = "crab-toasts";
+  toasts.setAttribute("role", "status");
+  toasts.setAttribute("aria-live", "polite");
+  document.body.appendChild(toasts);
+
+  // Sit just left of whatever Excalidraw draws in its own top-right corner (the Library
+  // button); fall back to the screen edge when there is nothing there (e.g. view-only boards).
+  let fitQueued = false;
+  const fitTop = () => {
+    fitQueued = false;
+    const wrap = document.querySelector(".layer-ui__wrapper__top-right");
+    let left = Infinity;
+    if (wrap) {
+      for (const c of wrap.children) {
+        const r = c.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.left < left) left = r.left;
+      }
+    }
+    const right = left === Infinity ? 16 : Math.max(16, Math.round(window.innerWidth - left + 12));
+    top.style.right = right + "px";
+  };
+  const queueFit = () => {
+    if (!fitQueued) {
+      fitQueued = true;
+      requestAnimationFrame(fitTop);
+    }
+  };
+  new MutationObserver(queueFit).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("resize", queueFit);
 
   let meta = null;
+  let menuOpen = false;
 
-  function renderBar() {
+  const toast = (text, kind) => {
+    const el = document.createElement("div");
+    el.className = "crab-toast" + (kind === "err" ? " err" : "");
+    el.textContent = text;
+    toasts.appendChild(el);
+    setTimeout(() => el.remove(), kind === "err" ? 5000 : 2800);
+  };
+
+  const roleOf = () => (meta && meta.role) || cfg.role || (cfg.view ? "viewer" : "editor");
+  const canShare = () => !!(cfg.canShare || (meta && meta.canShare));
+
+  // ---------------------------------------------------------------- top-right group
+  function renderTop() {
     const user = cfg.user;
-    const role = (meta && meta.role) || cfg.role || (cfg.view ? "viewer" : "editor");
-    const bits = [];
-    if (user) {
-      bits.push(
-        `<span class="crab-who">${user.picture ? `<img class="crab-avatar" src="${esc(user.picture)}" alt="">` : ""}
-         <span class="crab-email">${esc(user.email)}</span></span>`,
-      );
-      bits.push(`<span class="crab-role ${esc(role)}">${esc(role)}</span>`);
-    } else {
-      bits.push(`<span class="crab-who"><span class="crab-email">Read-only or key access</span></span>`);
-      if (role) bits.push(`<span class="crab-role ${esc(role)}">${esc(role)}</span>`);
-    }
-    bits.push(`<span class="crab-sep"></span>`);
-    if (cfg.canShare || (meta && meta.canShare)) {
-      bits.push(`<button class="crab-btn primary" id="crab-share" type="button">Share</button>`);
-    }
-    bits.push(`<a class="crab-btn" href="/">Boards</a>`);
-    if (user) bits.push(`<button class="crab-btn" id="crab-out" type="button">Sign out</button>`);
-    else bits.push(`<a class="crab-btn" href="/?board=${encodeURIComponent(board)}">Sign in</a>`);
-    bar.innerHTML = bits.join("");
+    const role = roleOf();
+    const st = readStatus();
+    const who = user || { name: "Guest", email: "guest" };
 
-    const share = bar.querySelector("#crab-share");
-    if (share) share.addEventListener("click", () => togglePanel(true));
-    const out = bar.querySelector("#crab-out");
+    top.innerHTML = `
+      ${canShare() ? `<button class="crab-btn primary share" id="crab-share" type="button" aria-label="Share board">${ICON.share}<span class="crab-label-text">Share</span></button>` : ""}
+      <div style="position:relative">
+        <button class="crab-avatar-btn" id="crab-acct" type="button" aria-haspopup="menu" aria-expanded="${menuOpen}" title="${esc(st.label)}">
+          ${avatar(who)}<span class="crab-dot ${st.k}" id="crab-dot"></span>
+        </button>
+        <div class="crab-menu" id="crab-menu" role="menu" ${menuOpen ? "" : "hidden"}>
+          <div class="crab-menu-head">
+            ${avatar(who, true)}
+            <div class="crab-name">
+              <b>${esc(user ? user.name || user.email : "Guest")}</b>
+              <span class="crab-sub">${esc(user ? user.email : "Key link access")}</span>
+            </div>
+          </div>
+          <div class="crab-menu-meta">
+            <span class="crab-status"><span class="crab-dot ${st.k}" id="crab-dot2"></span><span id="crab-status-text">${esc(st.label)}</span></span>
+            ${role ? `<span class="crab-role ${esc(role)}">${esc(role)}</span>` : ""}
+          </div>
+          <div class="crab-sep"></div>
+          <a class="crab-menu-item" role="menuitem" href="/">${ICON.boards}<span>Boards</span></a>
+          ${
+            user
+              ? `<button class="crab-menu-item" role="menuitem" id="crab-out" type="button">${ICON.logout}<span>Sign out</span></button>`
+              : `<a class="crab-menu-item" role="menuitem" href="/?board=${encodeURIComponent(board)}">${ICON.login}<span>Sign in</span></a>`
+          }
+        </div>
+      </div>`;
+
+    const share = top.querySelector("#crab-share");
+    if (share) share.addEventListener("click", () => openDialog());
+    top.querySelector("#crab-acct").addEventListener("click", (e) => {
+      e.stopPropagation();
+      setMenu(!menuOpen);
+    });
+    const out = top.querySelector("#crab-out");
     if (out)
       out.addEventListener("click", async () => {
         await fetch("/api/auth/logout", { method: "POST" });
@@ -49,25 +177,75 @@
       });
   }
 
+  function paintStatus() {
+    const st = readStatus();
+    const acct = top.querySelector("#crab-acct");
+    if (!acct) return;
+    acct.title = st.label;
+    for (const id of ["crab-dot", "crab-dot2"]) {
+      const d = top.querySelector("#" + id);
+      if (d) d.className = "crab-dot " + st.k;
+    }
+    const t = top.querySelector("#crab-status-text");
+    if (t) t.textContent = st.label;
+  }
+
+  function setMenu(open) {
+    menuOpen = open;
+    const menu = top.querySelector("#crab-menu");
+    const acct = top.querySelector("#crab-acct");
+    if (menu) menu.hidden = !open;
+    if (acct) acct.setAttribute("aria-expanded", String(open));
+  }
+  document.addEventListener("click", (e) => {
+    if (menuOpen && !top.contains(e.target)) setMenu(false);
+  });
+
   async function loadMeta() {
     try {
       const r = await fetch("/api/board/meta?board=" + encodeURIComponent(board), { credentials: "same-origin" });
       if (r.ok) meta = await r.json();
     } catch (e) {}
-    renderBar();
+    const wasOpen = menuOpen;
+    renderTop();
+    if (wasOpen) setMenu(true);
   }
 
-  function togglePanel(open) {
-    panel.hidden = !open;
-    if (open) renderPanel();
+  // ---------------------------------------------------------------- share dialog
+  function openDialog() {
+    setMenu(false);
+    overlay.hidden = false;
+    renderDialog();
+    const d = overlay.querySelector(".crab-dialog");
+    if (d) d.focus();
   }
+  function closeDialog() {
+    overlay.hidden = true;
+    overlay.innerHTML = "";
+  }
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) closeDialog();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!overlay.hidden) closeDialog();
+    else if (menuOpen) setMenu(false);
+  });
 
-  function renderPanel() {
+  const frame = (title, bodyHtml) => `
+    <div class="crab-dialog" role="dialog" aria-modal="true" aria-label="Share ${esc(title)}" tabindex="-1">
+      <div class="crab-dialog-head"><h3>Share “${esc(title)}”</h3>
+        <button class="crab-icon-btn" id="crab-close" type="button" aria-label="Close" title="Close">${ICON.close}</button></div>
+      <div class="crab-dialog-body">${bodyHtml}</div>
+    </div>`;
+
+  function renderDialog() {
     const m = meta || {};
     const canManage = !!m.canManage;
-    const canShare = !!m.canShare;
+    const canShareNow = !!m.canShare;
     const signedIn = !!m.signedIn;
     const members = m.members || [];
+    const title = m.title || board;
     const roleOptions = (selected, includeOwner) =>
       ["owner", "editor", "viewer"]
         .filter((r) => includeOwner || r !== "owner")
@@ -75,10 +253,11 @@
         .join("");
 
     if (!signedIn) {
-      panel.innerHTML = `<div class="crab-head"><h3>Share “${esc(m.title || board)}”</h3>
-        <button class="crab-close" type="button" aria-label="Close">&times;</button></div>
-        <div class="crab-body"><p class="crab-hint">Sign in with a Google account to manage who can view or edit this board.</p>
-        <p><a class="crab-btn primary" href="/?board=${encodeURIComponent(board)}">Sign in</a></p></div>`;
+      overlay.innerHTML = frame(
+        title,
+        `<p class="crab-hint">Sign in with a Google account to manage who can view or edit this board.</p>
+         <p><a class="crab-btn primary" href="/?board=${encodeURIComponent(board)}">${ICON.login}Sign in</a></p>`,
+      );
       wireClose();
       return;
     }
@@ -86,64 +265,53 @@
     const list = members
       .map((mm) => {
         const isOwner = mm.role === "owner";
-        const control = canManage && !isOwner
-          ? `<select data-email="${esc(mm.email)}">${roleOptions(mm.role, false)}</select>
-             <button class="crab-btn" data-remove="${esc(mm.email)}" type="button">Remove</button>`
-          : `<span class="crab-role ${esc(mm.role)}">${esc(mm.role)}</span>`;
+        const control =
+          canManage && !isOwner
+            ? `<select data-email="${esc(mm.email)}" aria-label="Role for ${esc(mm.email)}">${roleOptions(mm.role, false)}</select>
+               <button class="crab-icon-btn danger" data-remove="${esc(mm.email)}" type="button" aria-label="Remove ${esc(mm.email)}" title="Remove">${ICON.trash}</button>`
+            : `<span class="crab-role ${esc(mm.role)}">${esc(mm.role)}</span>`;
         return `<div class="crab-row">
-          ${mm.picture ? `<img class="crab-avatar" src="${esc(mm.picture)}" alt="">` : ""}
-          <div class="crab-name"><b>${esc(mm.name || mm.email)}</b><span>${esc(mm.email)}</span></div>
+          ${avatar(mm)}
+          <div class="crab-name"><b>${esc(mm.name || mm.email)}</b><span class="crab-sub">${esc(mm.email)}</span></div>
           ${control}
         </div>`;
       })
       .join("");
 
-    panel.innerHTML = `
-      <div class="crab-head"><h3>Share “${esc(m.title || board)}”</h3>
-        <button class="crab-close" type="button" aria-label="Close">&times;</button></div>
-      <div class="crab-body">
-        <div class="crab-label">People with access</div>
-        ${list || `<p class="crab-hint">Only you, so far.</p>`}
-        ${
-          canManage
-            ? `<div class="crab-label">Invite by email</div>
-               <div class="crab-row">
-                 <input type="email" id="crab-invite-email" placeholder="name@gmail.com">
-                 <select id="crab-invite-role">
-                   <option value="viewer">viewer</option>
-                   <option value="editor">editor</option>
-                 </select>
-                 <button class="crab-btn primary" id="crab-invite-add" type="button">Add</button>
-               </div>`
-            : `<p class="crab-hint">${canShare ? "Only the board owner can change who has access." : "You have view-only access."}</p>`
-        }
-        ${
-          canShare
-            ? `<div class="crab-label">Invite link</div>
-               <div class="crab-row">
-                 <select id="crab-link-role">
-                   <option value="viewer">viewer</option>
-                   ${canManage ? `<option value="editor">editor</option>` : ""}
-                 </select>
-                 <button class="crab-btn" id="crab-link-make" type="button">Create link</button>
-               </div>
-               <div class="crab-linkbox"><input id="crab-link-out" readonly placeholder="no link yet">
-                 <button class="crab-btn" id="crab-link-copy" type="button">Copy</button></div>
-               <p class="crab-hint">Anyone with the link can join with the role above. Links expire in 14 days.</p>`
-            : ""
-        }
-        <div class="crab-msg" id="crab-msg"></div>
-      </div>`;
+    overlay.innerHTML = frame(
+      title,
+      `<div class="crab-label" style="margin-top:14px">People with access</div>
+       ${list || `<p class="crab-hint">Only you, so far.</p>`}
+       ${
+         canManage
+           ? `<div class="crab-label">Invite by email</div>
+              <div class="crab-row">
+                <input type="email" id="crab-invite-email" placeholder="name@gmail.com" autocomplete="off">
+                <select id="crab-invite-role" aria-label="Role"><option value="viewer">viewer</option><option value="editor">editor</option></select>
+                <button class="crab-btn primary" id="crab-invite-add" type="button">Add</button>
+              </div>`
+           : `<p class="crab-hint">${canShareNow ? "Only the board owner can change who has access." : "You have view-only access."}</p>`
+       }
+       ${
+         canShareNow
+           ? `<div class="crab-label">Invite link</div>
+              <div class="crab-row">
+                <select id="crab-link-role" aria-label="Link role"><option value="viewer">viewer</option>${canManage ? `<option value="editor">editor</option>` : ""}</select>
+                <button class="crab-btn outline" id="crab-link-make" type="button">${ICON.link}Create link</button>
+              </div>
+              <div class="crab-row">
+                <input class="crab-link" id="crab-link-out" readonly placeholder="No link yet" aria-label="Invite link">
+                <button class="crab-btn" id="crab-link-copy" type="button">${ICON.copy}Copy</button>
+              </div>
+              <p class="crab-hint">Anyone with the link can join with the role above. Links expire in 14 days.</p>`
+           : ""
+       }`,
+    );
 
     wireClose();
-    const msg = (t, ok) => {
-      const el = panel.querySelector("#crab-msg");
-      if (!el) return;
-      el.textContent = t;
-      el.className = "crab-msg" + (ok ? " ok" : "");
-    };
+    const q = (sel) => overlay.querySelector(sel);
 
-    panel.querySelectorAll("select[data-email]").forEach((sel) => {
+    overlay.querySelectorAll("select[data-email]").forEach((sel) => {
       sel.addEventListener("change", async () => {
         const email = sel.getAttribute("data-email");
         const r = await fetch("/api/board/member?board=" + encodeURIComponent(board), {
@@ -153,14 +321,14 @@
         });
         const j = await r.json().catch(() => ({}));
         if (r.ok) {
-          msg("Saved.", true);
+          toast("Saved.");
           await loadMeta();
-          renderPanel();
-        } else msg(j.error || "could not save");
+          renderDialog();
+        } else toast(j.error || "Could not save.", "err");
       });
     });
 
-    panel.querySelectorAll("[data-remove]").forEach((btn) => {
+    overlay.querySelectorAll("[data-remove]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const email = btn.getAttribute("data-remove");
         const r = await fetch(
@@ -169,19 +337,19 @@
         );
         const j = await r.json().catch(() => ({}));
         if (r.ok) {
-          msg("Removed.", true);
+          toast("Removed " + email + ".");
           await loadMeta();
-          renderPanel();
-        } else msg(j.error || "could not remove");
+          renderDialog();
+        } else toast(j.error || "Could not remove.", "err");
       });
     });
 
-    const add = panel.querySelector("#crab-invite-add");
-    if (add)
-      add.addEventListener("click", async () => {
-        const email = panel.querySelector("#crab-invite-email").value.trim();
-        const role = panel.querySelector("#crab-invite-role").value;
-        if (!email) return msg("Type an email first.");
+    const add = q("#crab-invite-add");
+    if (add) {
+      const doAdd = async () => {
+        const email = q("#crab-invite-email").value.trim();
+        const role = q("#crab-invite-role").value;
+        if (!email) return toast("Type an email first.", "err");
         add.disabled = true;
         const r = await fetch("/api/board/member?board=" + encodeURIComponent(board), {
           method: "POST",
@@ -191,16 +359,21 @@
         const j = await r.json().catch(() => ({}));
         add.disabled = false;
         if (r.ok) {
-          msg("Added " + email + " as " + role + ".", true);
+          toast("Added " + email + " as " + role + ".");
           await loadMeta();
-          renderPanel();
-        } else msg(j.error || "could not add");
+          renderDialog();
+        } else toast(j.error || "Could not add.", "err");
+      };
+      add.addEventListener("click", doAdd);
+      q("#crab-invite-email").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") doAdd();
       });
+    }
 
-    const make = panel.querySelector("#crab-link-make");
+    const make = q("#crab-link-make");
     if (make)
       make.addEventListener("click", async () => {
-        const role = panel.querySelector("#crab-link-role").value;
+        const role = q("#crab-link-role").value;
         make.disabled = true;
         const r = await fetch("/api/board/invite?board=" + encodeURIComponent(board), {
           method: "POST",
@@ -210,35 +383,32 @@
         const j = await r.json().catch(() => ({}));
         make.disabled = false;
         if (r.ok) {
-          panel.querySelector("#crab-link-out").value = j.url;
-          msg("Link ready — copy it and send it over.", true);
-        } else msg(j.error || "could not create a link");
+          q("#crab-link-out").value = j.url;
+          toast("Link ready. Copy it and send it over.");
+        } else toast(j.error || "Could not create a link.", "err");
       });
 
-    const copy = panel.querySelector("#crab-link-copy");
+    const copy = q("#crab-link-copy");
     if (copy)
       copy.addEventListener("click", async () => {
-        const inp = panel.querySelector("#crab-link-out");
-        if (!inp.value) return msg("Create a link first.");
+        const inp = q("#crab-link-out");
+        if (!inp.value) return toast("Create a link first.", "err");
         try {
           await navigator.clipboard.writeText(inp.value);
-          msg("Copied.", true);
+          toast("Copied to clipboard.");
         } catch (e) {
           inp.select();
-          msg("Press Ctrl/Cmd+C to copy.");
+          toast("Press Ctrl/Cmd+C to copy.");
         }
       });
   }
 
   function wireClose() {
-    const c = panel.querySelector(".crab-close");
-    if (c) c.addEventListener("click", () => togglePanel(false));
+    const c = overlay.querySelector("#crab-close");
+    if (c) c.addEventListener("click", closeDialog);
   }
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !panel.hidden) togglePanel(false);
-  });
-
-  renderBar();
+  renderTop();
+  queueFit();
   loadMeta();
 })();
