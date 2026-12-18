@@ -140,7 +140,7 @@ describe("v2 presence and cursors", () => {
     a.send({ type: "cursor", x: 1, y: 2, tool: "brush" });
     a.send({ type: "cursor", x: 5, y: 6, tool: "laser" });
 
-    // Send a burst in one synchronous turn so the fixed window is shared.
+    // Send a burst in one synchronous turn to exercise the rolling limit.
     for (let i = 0; i < 30; i++) {
       a.send({ type: "cursor", x: i, y: i, tool: "pointer" });
     }

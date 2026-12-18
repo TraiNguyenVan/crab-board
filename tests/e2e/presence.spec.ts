@@ -1,12 +1,10 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 /**
- * Stage 3 presence/merge checks. Runs against the local dev server by default;
- * point BASE_URL and E2E_EDIT_KEY at a preview deployment to run it there.
- * Never commit real keys: the local config supplies the test-edit-key dummy.
+ * Local-only assertions inspect the development canvas API. Preview tests use real sessions.
  */
-const BASE_URL = process.env.BASE_URL || "http://127.0.0.1:5199";
-const EDIT_KEY = process.env.E2E_EDIT_KEY || process.env.BOARD_KEY || process.env.EDIT_KEY || "test-edit-key";
+const BASE_URL = "http://127.0.0.1:5199";
+const EDIT_KEY = "test-edit-key";
 
 type SceneElement = {
   id: string;

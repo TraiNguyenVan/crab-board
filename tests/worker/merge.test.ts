@@ -49,15 +49,17 @@ describe("element merge rules", () => {
 });
 
 describe("presence helpers", () => {
-  it("limits each peer id to 25 cursor messages in a fixed one-second window", () => {
+  it("limits each peer id to 25 cursor messages in a rolling one-second window", () => {
     const limiter = new CursorLimiter(25);
     const start = 1_700_000_000_000;
     for (let i = 0; i < 25; i++) expect(limiter.allow("peer-a", start + 10)).toBe(true);
     expect(limiter.allow("peer-a", start + 999)).toBe(false);
     expect(limiter.allow("peer-b", start + 999)).toBe(true);
-    expect(limiter.allow("peer-a", start + 1000)).toBe(true);
+    expect(limiter.allow("peer-a", start + 1000)).toBe(false);
+    expect(limiter.allow("peer-a", start + 1010)).toBe(true);
     limiter.remove("peer-a");
-    expect(limiter.allow("peer-a", start + 1000)).toBe(true);
+    expect(limiter.allow("peer-a", start + 1000)).toBe(false);
+    expect(limiter.allow("peer-a", start + 1010)).toBe(true);
   });
 });
 

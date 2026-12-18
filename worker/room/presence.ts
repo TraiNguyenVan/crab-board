@@ -89,21 +89,18 @@ export function parseCursor(raw: Record<string, unknown>): CursorPayload | null 
 /** Fixed one-second window limiter per peer id (25 messages per second). */
 export class CursorLimiter {
   private readonly limit: number;
-  private readonly windows = new Map<string, { start: number; count: number }>();
+  private readonly windows = new Map<string, number[]>();
 
   constructor(limit = 25) {
     this.limit = limit;
   }
 
   allow(id: string, now: number): boolean {
-    const start = Math.floor(now / 1000) * 1000;
-    const entry = this.windows.get(id);
-    if (!entry || entry.start !== start) {
-      this.windows.set(id, { start, count: 1 });
-      return true;
-    }
-    if (entry.count >= this.limit) return false;
-    entry.count += 1;
+    const timestamps = this.windows.get(id) ?? [];
+    while (timestamps.length && timestamps[0] <= now - 1000) timestamps.shift();
+    if (timestamps.length >= this.limit) return false;
+    timestamps.push(now);
+    this.windows.set(id, timestamps);
     return true;
   }
 

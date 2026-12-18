@@ -41,14 +41,14 @@ export default defineConfig({
     ? [
         {
           name: "preview",
-          testMatch: ["preview*.spec.ts", "presence.spec.ts"],
+          testMatch: ["preview*.spec.ts"],
           use: { ...devices["Desktop Chrome"] },
         },
       ]
     : [
         {
           name: "chromium",
-          testMatch: /\/(board|dashboard)\.spec\.ts$/,
+          testMatch: /\/(board|dashboard|presence)\.spec\.ts$/,
           use: { ...devices["Desktop Chrome"] },
         },
       ],

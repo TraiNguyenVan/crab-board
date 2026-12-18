@@ -23,9 +23,7 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
 
   const handleApi = useCallback((next: BoardApi) => {
     setApi(next);
-    // Exposed for the automated tests (and read-only debugging); the board
-    // page already exposes window.__CFG.
-    (window as unknown as { __api?: BoardApi }).__api = next;
+    if (import.meta.env.DEV) (window as unknown as { __api?: BoardApi }).__api = next;
   }, []);
 
   useEffect(() => {
