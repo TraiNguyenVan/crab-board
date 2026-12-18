@@ -62,7 +62,8 @@ export function HistoryPanel({ cfg, theme, open, onClose, canRestore }: Props) {
     if (!open || confirm) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      // Excalidraw's permanent color controls also have role="dialog".
+      if (document.querySelector('[data-state="open"]:is([role="dialog"], [role="alertdialog"], [role="menu"])')) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
