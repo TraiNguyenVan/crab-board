@@ -15,13 +15,13 @@ const BASE_CSS = `
   --font:Assistant,system-ui,BlinkMacSystemFont,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   --shadow:0 0 .93px rgba(0,0,0,.17),0 0 3.13px rgba(0,0,0,.08),0 7px 14px rgba(0,0,0,.05)}
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.5 var(--font);color:var(--ink);background:var(--bg)}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;font:16px/1.5 var(--font);color:var(--ink);background:var(--bg)}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}
 .brand .mark{width:28px;height:28px;border-radius:8px;background:var(--accent);display:grid;place-items:center;color:#fff;font-size:16px}
-main{max-width:720px;margin:0 auto;padding:40px 20px 72px}
+main{flex:1;width:100%;max-width:720px;margin:0 auto;padding:40px 20px 72px}
 h1{font-size:28px;line-height:1.25;margin:0 0 8px;font-weight:700}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:36px 0 12px;font-weight:600}
 p{margin:0 0 12px;color:#333}
