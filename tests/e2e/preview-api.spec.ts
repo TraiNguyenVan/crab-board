@@ -227,3 +227,48 @@ test.describe("preview board page without window.__api", () => {
     expect(errors).toEqual([]);
   });
 });
+
+test("preview peers exchange cursors and concurrent shapes over v2", async ({ browser, preview, boardFactory }) => {
+  test.setTimeout(120_000);
+  const board = await boardFactory({ title: "E2E simultaneous edits" });
+  const query = "?board=" + encodeURIComponent(board.name);
+  expect((await preview.post("/api/board/member" + query, board.ownerCookie, {
+    email: preview.editorEmail, role: "editor",
+  })).status).toBe(200);
+  const owner = await newPreviewContext(browser, preview, board.ownerCookie);
+  const editor = await newPreviewContext(browser, preview, preview.editorCookie);
+  try {
+    const [a, b] = await Promise.all([owner.context.newPage(), editor.context.newPage()]);
+    const received = new Map<Page, Set<string>>();
+    for (const page of [a, b]) {
+      const shapes = new Set<string>();
+      received.set(page, shapes);
+      page.on("websocket", ws => ws.on("framereceived", ({ payload }) => {
+        const msg = JSON.parse(payload.toString());
+        if (msg.type === "patch") for (const element of msg.elements) shapes.add(element.type);
+      }));
+    }
+    await Promise.all([a, b].map(async page => {
+      await page.goto("/" + query);
+      await waitLive(page);
+      await expect(page.getByTestId("peer-avatar")).toHaveCount(1);
+    }));
+    await a.mouse.move(520, 350, { steps: 4 });
+    await expect(b.getByTestId("cursor-label")).toBeVisible();
+    async function draw(page: Page, key: string, x: number) {
+      await page.mouse.click(950, 640);
+      await page.keyboard.press(key);
+      await page.mouse.move(x, 300);
+      await page.mouse.down();
+      await page.mouse.move(x + 130, 430, { steps: 5 });
+      await page.mouse.up();
+    }
+    await Promise.all([draw(a, "r", 390), draw(b, "o", 740)]);
+    await expect.poll(() => received.get(a)?.has("ellipse")).toBe(true);
+    await expect.poll(() => received.get(b)?.has("rectangle")).toBe(true);
+    const scene = await sceneOf(preview, board.name, board.ownerCookie);
+    expect(scene.elements?.filter(el => !el.isDeleted).map(el => el.type).sort()).toEqual(["ellipse", "rectangle"]);
+  } finally {
+    await Promise.all([owner.context.close(), editor.context.close()]);
+  }
+});
