@@ -14,6 +14,8 @@ export interface ToastOptions {
   action?: { label: string; onAction: () => void };
   /** ms before it goes away. Default 3500, errors 6000, with an action 7000. 0 = stay. */
   duration?: number;
+  /** Pause an associated action while the toast is hovered or focused. */
+  onPauseChange?: (paused: boolean) => void;
   /** Reusing an id replaces the toast instead of stacking another one. */
   id?: string;
 }
@@ -95,7 +97,9 @@ function Viewport({ items, theme, onGone, onDismiss }: { items: Item[]; theme?: 
 
 function ToastItem({ item, onGone, onDismiss }: { item: Item; onGone: (id: string) => void; onDismiss: (id: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   const { id, kind = "info", action, leaving } = item;
   const duration = item.duration ?? (action ? 7000 : kind === "error" ? 6000 : 3500);
   useToastMotion(ref, leaving, () => onGone(id));
@@ -106,16 +110,22 @@ function ToastItem({ item, onGone, onDismiss }: { item: Item; onGone: (id: strin
     return () => clearTimeout(t);
   }, [duration, paused, leaving, id, onDismiss, item]);
 
+  useEffect(() => {
+    if (!paused || leaving || !item.onPauseChange) return;
+    item.onPauseChange(true);
+    return () => item.onPauseChange?.(false);
+  }, [paused, leaving, item.onPauseChange]);
+
   const error = kind === "error";
   return (
     <div data-flip-id={id} style={{ pointerEvents: "auto" }} className="w-full max-w-full">
       <div
         ref={ref}
         role={error ? "alert" : "status"}
-        onPointerEnter={() => setPaused(true)}
-        onPointerLeave={() => setPaused(false)}
-        onFocus={() => setPaused(true)}
-        onBlur={() => setPaused(false)}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         className={cx(
           "mx-auto flex w-fit max-w-full items-center gap-2.5 rounded-md py-2.5 pr-3 pl-4 font-medium shadow-island",
           error ? "bg-danger text-on-danger" : "bg-toast text-on-toast",

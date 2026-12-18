@@ -18,6 +18,13 @@ export class DelayedActions {
     this.pending.set(key, { timer, run });
   }
 
+  setPaused(key: string, paused: boolean): void {
+    const item = this.pending.get(key);
+    if (!item) return;
+    if (paused) clearTimeout(item.timer);
+    else this.schedule(key, item.run);
+  }
+
   has(key: string): boolean {
     return this.pending.has(key);
   }

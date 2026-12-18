@@ -136,6 +136,7 @@ function Boards({ home }: { home: HomeConfig }) {
     const title = b.title || b.name;
     setLeaving1(b.name, true);
     delayed.schedule(b.name, async () => {
+      toast({ id: `leave-${b.name}`, message: `Leaving “${title}”…` });
       try {
         await leaveRequest(b.name, email);
         qc.setQueryData(meKey, (cur: typeof me.data | undefined) => (cur ? withoutBoard(cur, b.name) : cur));
@@ -150,7 +151,9 @@ function Boards({ home }: { home: HomeConfig }) {
     toast({
       id: `leave-${b.name}`,
       message: `Leaving “${title}”…`,
-      duration: LEAVE_UNDO_MS,
+      // The delayed request owns the deadline and removes Undo when it starts.
+      duration: 0,
+      onPauseChange: (paused) => delayed.setPaused(b.name, paused),
       action: {
         label: "Undo",
         onAction: () => {
