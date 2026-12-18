@@ -397,7 +397,7 @@ export class BoardRoom {
     snapshotId: number,
     actor: string,
     now: number,
-  ): Promise<{ seq: number; winners: El[]; snapshotId: number; by: string } | null> {
+  ): Promise<{ seq: number; winners: El[]; snapshotId: number; undoSnapshotId: number; by: string } | null> {
     const target = this.store.getSnapshot(snapshotId);
     if (!target) return null;
     const targetPayload = await gunzipSnapshot(target.gz as ArrayBuffer | Uint8Array);
@@ -407,11 +407,12 @@ export class BoardRoom {
 
     const currentLive = snapshotElements(this.store.getElements());
     const undoGz = await gzipSnapshot({ elements: currentLive });
+    let undoSnapshotId = 0;
     let seq = 0;
     let winners: El[] = [];
 
     this.store.transactionSync(() => {
-      this.store.insertSnapshot(now, actor || "Guest", currentLive.length, undoGz);
+      undoSnapshotId = this.store.insertSnapshot(now, actor || "Guest", currentLive.length, undoGz);
       this.store.trimSnapshots(SNAPSHOT_LIMIT);
       this.store.setKv("lastSnapAt", String(now));
 
@@ -453,7 +454,7 @@ export class BoardRoom {
     await this.ctx.storage.setAlarm(alarmAt(now));
     await this.touch(actor, now);
 
-    const result = { seq, winners, snapshotId: target.id, by: actor || "Guest" };
+    const result = { seq, winners, undoSnapshotId, snapshotId: target.id, by: actor || "Guest" };
     this.broadcastV2({ type: "restored", seq, snapshotId: target.id, by: result.by } satisfies S2C);
     this.broadcastV2({
       type: "patch",
@@ -636,7 +637,7 @@ export class BoardRoom {
       const now = Date.now();
       const result = await this.exclusive(() => this.restoreSnapshot(snapshotId, by, now));
       if (!result) return json({ error: "not found" }, 404);
-      return json({ ok: true, seq: result.seq, snapshotId: result.snapshotId, by: result.by });
+      return json({ ok: true, seq: result.seq, undoSnapshotId: result.undoSnapshotId, snapshotId: result.snapshotId, by: result.by });
     }
 
     return json({ error: "not found" }, 404);

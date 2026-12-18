@@ -668,6 +668,7 @@ describe("history, restore, tombstones and activity", () => {
     const after = (await (
       await fetchWorker(`/api/board/history?board=${name}&k=${TEST_EDIT_KEY}`)
     ).json()) as { snapshots: AnyMsg[] };
+    expect(after.snapshots[0]!.id).toBe(restoredBody.undoSnapshotId);
     expect(after.snapshots[0]!.id).not.toBe(snapshotId);
     expect(after.snapshots[0]!.count).toBe(2);
     const undo = (await (
