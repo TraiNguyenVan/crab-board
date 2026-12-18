@@ -87,10 +87,20 @@ custom-domain endpoint rejects API-token auth with `10405`.
     POST   /api/board/member     {email,role} add or change a member (owner)
     DELETE /api/board/member     ?email= remove a member (owner) or leave (self)
     POST   /api/board/invite     {role} -> invite URL, valid 14 days
-    POST   /api/board/rename     {title} (owner)
+    POST   /api/board/rename     {title} (owner; empty title -> 400)
+    POST   /api/board/delete     {confirm: <board id>} (owner, signed in; a ?k= key never deletes)
     GET    /api/scene            {rev,elements,files,appState}
     POST   /api/save             {elements,files} -> {rev}   (edit only)
     WS     /api/ws               init + broadcast of every save
+
+## Managing boards
+
+The landing page lists your boards with **Rename** and **Delete** (owner) or **Leave**
+(editor/viewer), and shows how many of your board slots are used. Inside a board, the
+Share dialog has the same actions. Delete is permanent: the owner must type the board id,
+the `BoardRoom` object is wiped (scene, snapshots, open sockets get `deleted` and close
+with 4404), then the Registry record and the board's invite tokens are removed. The wipe
+happens first so that whoever claims the name later starts from an empty canvas.
 
 ## Notes
 

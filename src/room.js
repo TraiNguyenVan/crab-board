@@ -48,6 +48,19 @@ export class BoardRoom {
     const level = req.headers.get("x-board-level") || "view";
     const who = req.headers.get("x-user-email") || "";
 
+    // Internal only: the Worker never forwards this path from a browser request.
+    if (url.pathname === "/internal/wipe" && req.method === "POST") {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.send(JSON.stringify({ type: "deleted" }));
+          ws.close(4404, "board deleted");
+        } catch (e) {}
+      }
+      await this.ctx.storage.deleteAll();
+      this.doc = null;
+      return this.json({ ok: true });
+    }
+
     if (url.pathname === "/api/ws") {
       if ((req.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
         return this.json({ error: "expected websocket" }, 400);

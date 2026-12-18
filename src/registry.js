@@ -13,6 +13,7 @@ const ROLES = new Set(["owner", "editor", "viewer"]);
 const MAX_MEMBERS = 50;
 const MAX_BOARDS_OWNED = 5;
 
+const capOf = (env) => Number(env.MAX_BOARDS_PER_USER || MAX_BOARDS_OWNED);
 const norm = (email) => String(email || "").trim().toLowerCase();
 const now = () => Date.now();
 
@@ -103,7 +104,7 @@ export class Registry {
             const existing = await this.board(name);
             if (existing) return this.json({ board: existing });
             const mine = (await this.allBoards()).filter((b) => b.owner === email).length;
-            const cap = Number(this.env.MAX_BOARDS_PER_USER || MAX_BOARDS_OWNED);
+            const cap = capOf(this.env);
             if (mine >= cap) {
               return this.json({ error: "board limit reached", limit: cap }, 429);
             }
@@ -134,7 +135,20 @@ export class Registry {
               updatedAt: b.updatedAt,
             }))
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-          return this.json({ boards });
+          const owned = all.filter((b) => b.owner === email).length;
+          return this.json({ boards, owned, cap: capOf(this.env) });
+        }
+
+        case "/delete": {
+          if (req.method !== "POST" || !body) return this.json({ error: "bad request" }, 400);
+          const board = await this.board(String(body.board || ""));
+          if (!board) return this.json({ error: "not found" }, 404);
+          if (board.owner !== norm(body.actor)) return this.json({ error: "only the owner can delete" }, 403);
+          const invites = await this.ctx.storage.list({ prefix: "invite:" });
+          const keys = ["board:" + board.name];
+          for (const [k, v] of invites) if (v && v.board === board.name) keys.push(k);
+          for (let i = 0; i < keys.length; i += 128) await this.ctx.storage.delete(keys.slice(i, i + 128));
+          return this.json({ ok: true });
         }
 
         case "/rename": {
@@ -142,7 +156,9 @@ export class Registry {
           const board = await this.board(String(body.board || ""));
           if (!board) return this.json({ error: "not found" }, 404);
           if (board.owner !== norm(body.actor)) return this.json({ error: "forbidden" }, 403);
-          board.title = String(body.title || board.title).slice(0, 80);
+          const title = String(body.title || "").trim().slice(0, 80);
+          if (!title) return this.json({ error: "title cannot be empty" }, 400);
+          board.title = title;
           await this.putBoard(board);
           return this.json({ board });
         }
