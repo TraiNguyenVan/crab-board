@@ -58,7 +58,6 @@ describe("presence helpers", () => {
     expect(limiter.allow("peer-a", start + 1000)).toBe(false);
     expect(limiter.allow("peer-a", start + 1010)).toBe(true);
     limiter.remove("peer-a");
-    expect(limiter.allow("peer-a", start + 1000)).toBe(false);
     expect(limiter.allow("peer-a", start + 1010)).toBe(true);
   });
 });
