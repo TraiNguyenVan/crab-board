@@ -81,3 +81,26 @@ test("signed-out sketch loads locally and respects reduced motion", async ({ pag
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect.poll(() => stroke.evaluate(el => parseFloat(getComputedStyle(el).strokeDashoffset))).toBeGreaterThan(0);
 });
+
+test("dashboard shows a live editor, activity and the locally rendered drawing", async ({ page, context }) => {
+  const name = "live-" + randomUUID().slice(0, 8);
+  await signIn(page, name);
+  const canvas = await context.newPage();
+  await canvas.goto("/?board=" + name);
+  await expect(canvas.getByTestId("conn-status")).toHaveAttribute("data-status", "live");
+  const thumb = canvas.waitForResponse(r => r.request().method() === "PUT" && r.url().includes("/api/board/thumb?"), { timeout: 22000 });
+  await canvas.mouse.click(900, 650);
+  await canvas.keyboard.press("r");
+  await canvas.mouse.move(420, 280);
+  await canvas.mouse.down();
+  await canvas.mouse.move(600, 420, { steps: 8 });
+  await canvas.mouse.up();
+  await expect(canvas.getByTestId("conn-status")).toHaveAttribute("data-status", "saved");
+  expect((await thumb).status()).toBe(200);
+  await page.goto("/");
+  const card = page.getByRole("article", { name });
+  await expect(card.getByLabel("1 here now")).toBeVisible();
+  await expect(card.getByText(/Edited .* by /)).toBeVisible();
+  await expect.poll(() => card.locator("[data-thumb] img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await canvas.close();
+});
