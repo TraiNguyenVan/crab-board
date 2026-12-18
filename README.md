@@ -49,8 +49,8 @@ is a Worker secret; rotate it to sign everybody out.
     src/room.js        BoardRoom Durable Object: scene, revisions, WebSocket fan-out
     src/pages.js       landing page, privacy page, board shell
     public/            Excalidraw build (app.js, app.css, fonts) + the account bar UI
-    deploy.sh          deploy and push secrets
-    smoke.sh           read-only checks against the live deployment
+    scripts/deploy.sh  build and deploy preview or production, push secrets
+    scripts/smoke.sh   read-only checks against the live deployment
     set-text.py        upsert text elements with every field the renderer needs
     prune-elements.py  drop elements by id (malformed ones blank the canvas)
 
@@ -60,15 +60,26 @@ so a clone can deploy as-is.
 
 ## Setup
 
-    npm install
-    cp keys.env.example .keys      # then fill in real values
-    printf '%s' "$CF_API_TOKEN" > token
-    printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$ACCOUNT_ID" > .cfenv
-    ./deploy.sh
+    npm ci
+    scripts/deploy.sh preview       # crab-board-preview on workers.dev
+    scripts/deploy.sh production    # board.mairapvipproforsure.id.vn
 
-`.keys` gets `BOARD_KEY`, `VIEW_KEY` and `SESSION_SECRET` (generated on first deploy if
-missing) and `.keys` is git-ignored. The Google client id goes in `wrangler.jsonc`
-under `vars`.
+Secrets never live in the repo. They sit in `$CRAB_SECRETS_DIR` (default
+`~/crab-board`): `.cfenv` exports `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`,
+`.keys` holds `BOARD_KEY`, `VIEW_KEY` and `SESSION_SECRET` for production, and
+`.keys.preview` holds the same three for the preview worker. A missing preview keys
+file is generated on the first preview deploy; production keys are never generated.
+`scripts/deploy.sh` builds through Vite, deploys, then pushes the three Worker secrets.
+
+Check a deployment:
+
+    BASE=<url> scripts/smoke.sh
+    BASE=<url> python3 scripts/verify-access.py
+
+Both read keys from `$CRAB_SECRETS_DIR`, using `.keys.preview` when `BASE` is not the
+production host. `BASE` defaults to `https://board.mairapvipproforsure.id.vn`.
+
+The Google client id goes in `wrangler.jsonc` under `vars`.
 
 The hostname is attached as a zone route (`POST /zones/<zone>/workers/routes` with
 pattern `board.mairapvipproforsure.id.vn/*`), not as a Worker custom domain: the
