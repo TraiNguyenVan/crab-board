@@ -505,7 +505,7 @@
           <button class="crab-icon-btn" id="crab-close" type="button" aria-label="Close" title="Close">${ICON.close}</button></div>
         <div class="crab-dialog-body">
           <p class="crab-hint">This permanently deletes the drawing, its history and everyone's access. It cannot be undone.</p>
-          <div class="crab-label">Type <b>${esc(board)}</b> to confirm</div>
+          <div class="crab-label">Type <b class="crab-literal">${esc(board)}</b> to confirm</div>
           <input type="text" id="crab-confirm" autocomplete="off" aria-label="Board id" style="width:100%">
           <div class="crab-row" style="margin-top:14px;justify-content:flex-end">
             <button class="crab-btn" id="crab-cancel" type="button">Cancel</button>

@@ -282,6 +282,7 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.crab-literal { text-transform: none; letter-spacing: 0; font-family: var(--crab-mono, ui-monospace, monospace); color: var(--crab-text); }
 .crab-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .crab-row .crab-name { flex: 1; min-width: 0; }
 .crab-hint { margin: 8px 0 0; color: var(--crab-muted); font-size: 13px; }
