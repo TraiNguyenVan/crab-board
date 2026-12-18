@@ -6,6 +6,7 @@ import type { Theme } from "../types";
 import { BoardGone, TopRight } from "../ui/board";
 import { ToastProvider } from "../ui/Toast";
 import { useBoardSocket, type BoardApi } from "./useBoardSocket";
+import { CursorLayer } from "./cursors/CursorLayer";
 import "./board.css";
 
 function initialTheme(): Theme {
@@ -22,7 +23,9 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
 
   const handleApi = useCallback((next: BoardApi) => {
     setApi(next);
-    if (import.meta.env.DEV) (window as unknown as { __api?: BoardApi }).__api = next;
+    // Exposed for the automated tests (and read-only debugging); the board
+    // page already exposes window.__CFG.
+    (window as unknown as { __api?: BoardApi }).__api = next;
   }, []);
 
   useEffect(() => {
@@ -36,8 +39,17 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
   );
 
   const renderTopRightUI = useCallback(
-    () => <TopRight cfg={cfg} status={sync.status} theme={theme} lastSavedAt={sync.lastSavedAt} />,
-    [cfg, sync.lastSavedAt, sync.status, theme],
+    () => (
+      <TopRight
+        cfg={cfg}
+        status={sync.status}
+        theme={theme}
+        lastSavedAt={sync.lastSavedAt}
+        peers={sync.peers}
+        you={sync.you}
+      />
+    ),
+    [cfg, sync.lastSavedAt, sync.peers, sync.status, sync.you, theme],
   );
 
   const readonly = !!cfg.view || cfg.level === "view" || sync.readonly;
@@ -51,11 +63,14 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
       data-board={cfg.board}
       data-level={readonly ? "view" : "edit"}
       data-theme={theme}
+      data-peers={sync.peers.length}
+      onPointerLeave={sync.sendIdle}
     >
       <ToastProvider theme={theme}>
         <Excalidraw
           excalidrawAPI={handleApi}
           onChange={sync.onChange}
+          onPointerUpdate={sync.onPointerUpdate}
           initialData={initialData}
           viewModeEnabled={readonly}
           theme={theme}
@@ -72,6 +87,7 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
             <MainMenu.DefaultItems.Help />
           </MainMenu>
         </Excalidraw>
+        <CursorLayer cursors={sync.cursors} peers={sync.peers} api={api} />
       </ToastProvider>
     </div>
   );

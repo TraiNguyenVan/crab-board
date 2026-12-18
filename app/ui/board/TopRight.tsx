@@ -1,5 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import type { Peer } from "../../../shared/protocol";
 import type { ConnStatus, TopRightProps } from "../../types";
+import { PeerAvatars } from "../../board/PeerAvatars";
 import { Avatar } from "../Avatar";
 import { Button } from "../Button";
 import { cx, focusRing } from "../cx";
@@ -51,11 +53,19 @@ function useNow(active: boolean, since: number | null): number {
   return Date.now();
 }
 
+export interface TopRightLiveProps extends TopRightProps {
+  /** Other peers currently connected to the board (live avatars). */
+  peers?: Peer[];
+  /** This tab's own peer identity, if the room sent one. */
+  you?: Peer | null;
+}
+
 /**
- * Top-right cluster for the board page: Share button (when allowed) and the account menu.
- * Mount inside Excalidraw's renderTopRightUI. Needs QueryClientProvider and ToastProvider above it.
+ * Top-right cluster for the board page: live peer avatars, Share button (when
+ * allowed) and the account menu. Mount inside Excalidraw's renderTopRightUI.
+ * Needs QueryClientProvider and ToastProvider above it.
  */
-export function TopRight({ cfg, status, theme, lastSavedAt }: TopRightProps) {
+export function TopRight({ cfg, status, theme, lastSavedAt, peers = [] }: TopRightLiveProps) {
   const shareRef = useRef<HTMLButtonElement>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -76,6 +86,8 @@ export function TopRight({ cfg, status, theme, lastSavedAt }: TopRightProps) {
   return (
     <ThemeContext.Provider value={theme}>
       <div className={cx(theme === "dark" && "dark", "flex items-center gap-2 font-sans text-sm text-ink")}>
+        <PeerAvatars peers={peers} className="mr-0.5 max-narrow:hidden" />
+
         {canShare ? (
           <Button ref={shareRef} variant="primary" icon="share" aria-label="Share board" onClick={() => setShareOpen(true)} className="max-narrow:w-11 max-narrow:px-0">
             <span className="max-narrow:hidden">Share</span>
