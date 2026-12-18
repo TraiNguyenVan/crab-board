@@ -132,12 +132,26 @@ export class Registry {
           const all = await this.allBoards();
           const boards = all
             .filter((b) => b.owner === email || (b.members && b.members[email]))
-            .map((b) => ({
-              name: b.name,
-              title: b.title,
-              role: b.owner === email ? "owner" : b.members[email],
-              updatedAt: b.updatedAt,
-            }))
+            .map((b) => {
+              const summary: {
+                name: string;
+                title: string;
+                role: string;
+                updatedAt: number;
+                lastEditedBy?: string;
+                lastEditedAt?: number;
+              } = {
+                name: b.name,
+                title: b.title,
+                role: b.owner === email ? "owner" : b.members[email]!,
+                updatedAt: b.updatedAt,
+              };
+              if (b.lastEditedBy) summary.lastEditedBy = b.lastEditedBy;
+              if (typeof b.lastEditedAt === "number" && Number.isFinite(b.lastEditedAt)) {
+                summary.lastEditedAt = b.lastEditedAt;
+              }
+              return summary;
+            })
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
           const owned = all.filter((b) => b.owner === email).length;
           return json({ boards, owned, cap: capOf(this.env) });
@@ -167,6 +181,19 @@ export class Registry {
           board.title = title;
           await this.putBoard(board);
           return json({ board });
+        }
+
+        case "/touch": {
+          if (req.method !== "POST" || !body) return json({ error: "bad request" }, 400);
+          const board = await this.board(String(prop(body, "board") || ""));
+          if (!board) return json({ error: "not found" }, 404);
+          const by = String(prop(body, "by") || "").trim().slice(0, 80) || "Guest";
+          const rawAt = Number(prop(body, "at"));
+          const at = Number.isFinite(rawAt) && rawAt > 0 ? rawAt : now();
+          board.lastEditedBy = by;
+          board.lastEditedAt = at;
+          await this.ctx.storage.put("board:" + board.name, board);
+          return json({ ok: true, board });
         }
 
         // -------------------------------------------------------------- member

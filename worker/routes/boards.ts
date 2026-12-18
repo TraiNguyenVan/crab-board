@@ -1,5 +1,5 @@
 import type { Handler } from "hono";
-import type { BoardSummary } from "../../shared/api";
+import type { BoardSummary, LiveCountsResponse } from "../../shared/api";
 import type { AppEnv } from "../access";
 import { readSession } from "../auth";
 import { json } from "../http";
@@ -16,6 +16,49 @@ export const me: Handler<AppEnv> = async (c) => {
     cap?: number;
   }>(c.env, "/boards?email=" + encodeURIComponent(user.email.toLowerCase()));
   return json({ user, boards, owned, cap });
+};
+
+async function roomPeerCount(env: Env, board: string): Promise<number> {
+  const stub = env.ROOM.get(env.ROOM.idFromName(board));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race([
+      stub.fetch(new Request("https://room/internal/peers")),
+      new Promise<Response>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("peer count timeout")), 500);
+      }),
+    ]);
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { count?: unknown };
+    const count = Number(data.count);
+    return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  } catch {
+    return 0;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export const liveCounts: Handler<AppEnv> = async (c) => {
+  const user = await readSession(c.req.raw, c.env);
+  if (!user) return json({} satisfies LiveCountsResponse);
+  let boards: BoardSummary[] = [];
+  try {
+    const out = await regCall<{ boards?: BoardSummary[] }>(
+      c.env,
+      "/boards?email=" + encodeURIComponent(String(user.email).toLowerCase()),
+    );
+    boards = Array.isArray(out.boards) ? out.boards : [];
+  } catch {
+    boards = [];
+  }
+  const names = [...new Set(boards.map((b) => b && b.name).filter((n): n is string => !!n))];
+  const entries = await Promise.all(
+    names.map(async (name) => [name, await roomPeerCount(c.env, name)] as const),
+  );
+  const counts: LiveCountsResponse = {};
+  for (const [name, count] of entries) counts[name] = count;
+  return json(counts);
 };
 
 export const createBoard: Handler<AppEnv> = async (c) => {

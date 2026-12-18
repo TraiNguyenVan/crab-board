@@ -31,7 +31,7 @@ import { errorText, html, json } from "./http";
 import { privacyPage } from "./pages/privacy";
 import { authRoutes } from "./routes/auth";
 import { boardRoutes } from "./routes/board";
-import { createBoard, me } from "./routes/boards";
+import { createBoard, liveCounts, me } from "./routes/boards";
 import { joinRoute, rootRoute } from "./routes/pages";
 import { forwardHandler, forwardToRoom, sceneRoutes } from "./routes/scene";
 import { Registry } from "./registry";
@@ -53,6 +53,7 @@ app.all("/index.html", rootRoute);
 
 app.route("/api/auth", authRoutes);
 app.all("/api/me", me);
+app.get("/api/boards/live", liveCounts);
 app.post("/api/boards", createBoard);
 app.route("/api/board", boardRoutes);
 app.route("/api", sceneRoutes);

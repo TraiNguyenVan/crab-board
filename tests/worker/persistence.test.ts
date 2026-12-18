@@ -113,7 +113,7 @@ describe("scene persistence", () => {
     expect(await me.json()).toMatchObject({ owned: 1, cap: 5 });
   });
 
-  it("reads legacy room storage under doc and snapshots previous revisions under snap:", async () => {
+  it("imports legacy room storage from doc into SQLite once and keeps doc untouched", async () => {
     const name = makeBoardName("legacyroom");
     const legacyElement = { id: "legacy-el", version: 1, versionNonce: 1 };
     const legacyDoc = {
@@ -135,21 +135,32 @@ describe("scene persistence", () => {
     );
     const { rev } = (await save.json()) as { rev: string };
     expect(rev).not.toBe("legacy-rev");
+    expect(rev).toMatch(/^\d{16}$/);
 
     const stored = await runInDurableObject(roomStub(name), async (_instance, state) => {
       const doc = await state.storage.get("doc");
-      const snap = await state.storage.get("snap:legacy-rev");
       const keys = [...(await state.storage.list()).keys()];
-      return { doc, snap, keys };
+      const elements = state.storage.sql
+        .exec<{ id: string }>("SELECT id FROM el ORDER BY rowid")
+        .toArray()
+        .map((row) => row.id);
+      const files = state.storage.sql
+        .exec<{ id: string }>("SELECT id FROM file ORDER BY rowid")
+        .toArray()
+        .map((row) => row.id);
+      const migrated = state.storage.sql
+        .exec<{ v: string }>("SELECT v FROM kv WHERE k = 'migrated'")
+        .toArray()[0]?.v;
+      return { doc, keys, elements, files, migrated };
     });
-    expect(stored.doc).toMatchObject({
-      rev,
-      elements: [{ id: "new-el", version: 2, versionNonce: 2 }],
-      files: {},
-      appState: { viewBackgroundColor: "#ffffff" },
-    });
-    expect(stored.snap).toEqual(legacyDoc);
-    expect(stored.keys).toEqual(expect.arrayContaining(["doc", "snap:legacy-rev"]));
+    // Stage 3 keeps the legacy KV doc for rollback and merges v1 saves into
+    // the SQLite tables instead of replacing the old document.
+    expect(stored.doc).toEqual(legacyDoc);
+    expect(stored.keys).toEqual(expect.arrayContaining(["doc"]));
+    expect(stored.keys).not.toEqual(expect.arrayContaining(["snap:legacy-rev"]));
+    expect(stored.elements).toEqual(["legacy-el", "new-el"]);
+    expect(stored.files).toEqual(["old"]);
+    expect(stored.migrated).toBe("1");
 
     // Wipe removes both the current doc and snapshots.
     const owner = makeUser("wipeowner");
