@@ -3,12 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 /**
  * Stage 5 extras, local dummy suite (vite dev + test-only keys): Ctrl/Cmd+K palette,
  * version history timeline / read-only preview / restore + Undo, viewer limits, mobile
- * targets, reduced motion. Share-sheet actions that need a Google session (invite, copy
- * viewer link) are covered at unit level and by the preview suite, because a key link has
- * canShare=false.
- *
- * Not in the default Playwright testMatch yet: run with
- *   npx playwright test tests/e2e/extras.spec.ts   (after the lead adds it to the config)
+ * targets and reduced motion. Signed owner actions are tested in dashboard.spec.ts.
  */
 const EDIT_KEY = "test-edit-key";
 const VIEW_KEY = "test-view-key";
@@ -211,11 +206,16 @@ test.describe("version history", () => {
   });
 
   test("Escape closes the panel and removes the preview", async ({ page }) => {
-    await page.goto(boardUrl(uniqueBoard("hist"), EDIT_KEY));
+    const board = uniqueBoard("hist");
+    await page.goto(boardUrl(board, EDIT_KEY));
     await waitLive(page);
+    await drawRectangle(page, 320, 230);
+    await expect.poll(async () => (await historyIds(page, board, EDIT_KEY)).length).toBeGreaterThan(0);
     await page.getByTestId("open-history").click();
-    await expect(page.getByTestId("history-panel")).toBeVisible();
+    await page.getByTestId("history-panel").getByTestId("history-item").last().click();
+    await page.getByTestId("history-preview").click({ position: { x: 120, y: 250 } });
     await page.keyboard.press("Escape");
+    await expect(page.getByTestId("history-overlay")).toHaveCount(0);
     await expect(page.getByTestId("history-panel")).toHaveCount(0);
   });
 });

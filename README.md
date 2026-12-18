@@ -10,6 +10,17 @@ people who just need a link.
     https://board.mairapvipproforsure.id.vn/privacy
     https://crab-board-preview.traipupgmobile.workers.dev   # preview Worker (separate data)
 
+## Using the board
+
+On the dashboard, press `/` to search and `N` to create a board. Filter by ownership
+or open a card menu to rename, delete or leave. You can undo leaving for seven seconds.
+Hovering or focusing the Undo action pauses that timer.
+
+On a board, press `Ctrl+K` or `Cmd+K` for commands. Use version history to preview
+a snapshot without changing the live drawing. Press Escape to return to the board.
+Editors can restore a version for everyone. The Undo action restores the snapshot
+taken immediately before that change.
+
 ## How access works
 
 Access is resolved per request in `worker/access.ts`. A board id is the `board` query parameter
@@ -167,7 +178,7 @@ Pages and auth:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/`, `/index.html` | signed-out landing/sign-in page, or the board SPA shell with `window.__CFG` injected |
+| `GET` | `/`, `/index.html` | signed-out landing/sign-in page, or the signed-in dashboard (`window.__HOME`) or board (`window.__CFG`) |
 | `GET` | `/privacy` | privacy page |
 | `GET` | `/j/:token` | accept an invite link (signed-out visitors see sign-in first) |
 | `POST` | `/api/auth/google` | body `{ credential, next? }`; verifies the Google ID token and sets `crab_session` |
@@ -375,7 +386,7 @@ End-to-end tests (`npm run e2e`, Playwright; not part of the default check above
 
 - **Local mode** (no `BASE_URL`): `playwright.config.ts` starts Vite on `http://127.0.0.1:5199`
   with fixed dummy keys (`test-edit-key`, `test-view-key`, test session secret) and runs the
-  local board and presence specs (which use the development-only `window.__api` hook; production
+  local board, dashboard, presence and command palette specs (which use the development-only `window.__api` hook; production
   and preview builds do not expose it). It launches `/usr/bin/google-chrome` when present, or
   the Playwright-managed browser.
 - **Preview mode** (`BASE_URL=https://crab-board-preview.traipupgmobile.workers.dev npm run e2e`):

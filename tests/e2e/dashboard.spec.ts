@@ -96,11 +96,35 @@ test("dashboard shows a live editor, activity and the locally rendered drawing",
   await canvas.mouse.move(600, 420, { steps: 8 });
   await canvas.mouse.up();
   await expect(canvas.getByTestId("conn-status")).toHaveAttribute("data-status", "saved");
-  expect((await thumb).status()).toBe(200);
+  const uploaded = await thumb;
+  expect(uploaded.status()).toBe(200);
+  expect(uploaded.request().postData()).toMatch(/<path\b/);
   await page.goto("/");
   const card = page.getByRole("article", { name });
   await expect(card.getByLabel("1 here now")).toBeVisible();
   await expect(card.getByText(/Edited .* by /)).toBeVisible();
   await expect.poll(() => card.locator("[data-thumb] img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await canvas.close();
+});
+
+test("signed-in owner can copy a viewer link and open mobile sharing from commands", async ({ page, context }) => {
+  const name = "commands-" + randomUUID().slice(0, 8);
+  await signIn(page, name);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:5199" });
+  await page.goto("/?board=" + name);
+  await expect(page.getByTestId("conn-status")).toHaveAttribute("data-status", "live");
+  await page.keyboard.press("Control+k");
+  const invitation = page.waitForResponse(r => r.url().includes("/api/board/invite?") && r.request().method() === "POST");
+  await page.getByRole("option", { name: /Copy viewer link/i }).click();
+  const response = await invitation;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().role).toBe("viewer");
+  const { url } = await response.json();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press("Control+k");
+  await page.getByRole("option", { name: /Invite people/i }).click();
+  const sheet = page.getByRole("dialog", { name: /Share/ });
+  await expect(sheet.getByPlaceholder("name@gmail.com")).toBeVisible();
+  await expect.poll(() => sheet.evaluate(el => Math.abs(innerHeight - el.getBoundingClientRect().bottom))).toBeLessThan(2);
 });

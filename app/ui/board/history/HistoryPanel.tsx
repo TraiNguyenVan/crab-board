@@ -56,6 +56,21 @@ export function HistoryPanel({ cfg, theme, open, onClose, canRestore }: Props) {
     if (open) heading.current?.focus({ preventScroll: true });
   }, [open]);
 
+  // Clicking the preview can move focus outside the panel. Nested dialogs
+  // and menus must still get their own Escape before history closes.
+  useEffect(() => {
+    if (!open || confirm) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [open, confirm, onClose]);
+
   // A snapshot that left the list (trimmed to the newest 50) can't stay selected.
   useEffect(() => {
     if (selected != null && history.data && !history.data.some((s) => s.id === selected)) setSelected(null);
@@ -129,7 +144,6 @@ export function HistoryPanel({ cfg, theme, open, onClose, canRestore }: Props) {
         )}
         onKeyDown={(e) => {
           e.stopPropagation();
-          if (e.key === "Escape" && !confirm) onClose();
         }}
       >
         <div className="flex flex-none items-center justify-between gap-2 border-b border-line px-4 pt-3 pb-2">
