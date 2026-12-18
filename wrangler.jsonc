@@ -1,11 +1,16 @@
 {
+  // Built and deployed through Vite (@cloudflare/vite-plugin):
+  //   production: npm run build && npx wrangler deploy
+  //   preview:    CLOUDFLARE_ENV=preview npm run build && npx wrangler deploy
+  // Durable Objects belong to the deployed script, so crab-board-preview gets
+  // its own empty data. Class names and migration tags must not change.
+  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "crab-board",
-  "main": "src/index.js",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/privacy", "/j/*", "/api/*"]
+    "run_worker_first": ["/", "/index.html", "/privacy", "/j/*", "/api/*"]
   },
   "durable_objects": {
     "bindings": [
@@ -21,5 +26,26 @@
     "GOOGLE_CLIENT_ID": "871116741306-jfttfqmqtlngh9t4op3ieqnuj2cnnhrv.apps.googleusercontent.com",
     "MAX_BOARDS_PER_USER": "5"
   },
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+  "env": {
+    "preview": {
+      "name": "crab-board-preview",
+      "workers_dev": true,
+      "assets": {
+        "binding": "ASSETS",
+        "run_worker_first": ["/", "/index.html", "/privacy", "/j/*", "/api/*"]
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "ROOM", "class_name": "BoardRoom" },
+          { "name": "REGISTRY", "class_name": "Registry" }
+        ]
+      },
+      "vars": {
+        "GOOGLE_CLIENT_ID": "871116741306-jfttfqmqtlngh9t4op3ieqnuj2cnnhrv.apps.googleusercontent.com",
+        "MAX_BOARDS_PER_USER": "5",
+        "PREVIEW": "1"
+      }
+    }
+  }
 }
