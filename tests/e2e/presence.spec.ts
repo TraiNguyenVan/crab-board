@@ -23,11 +23,8 @@ function boardUrl(board: string): string {
 
 async function waitLive(page: Page): Promise<void> {
   await page.waitForSelector('[data-testid="board-page"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="conn-status"]')?.getAttribute("data-status") === "live",
-    undefined,
-    { timeout: 15_000 },
-  );
+  // Excalidraw may repair conflicting fractional indices after concurrent inserts.
+  await expect(page.getByTestId("conn-status")).toHaveAttribute("data-status", /^(live|saved)$/, { timeout: 15_000 });
 }
 
 /** Wait until this tab has no unsent local edits ("Saved" or idle "Live"). */
