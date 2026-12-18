@@ -34,6 +34,7 @@ const PATHS = {
   edit: ["M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4"],
   dots: ["M5 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M17 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
   loader: ["M12 3a9 9 0 1 0 9 9"],
+  history: ["M12 8l0 4l2 2", "M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"],
 } satisfies Record<string, string[]>;
 
 export type IconName = keyof typeof PATHS;
