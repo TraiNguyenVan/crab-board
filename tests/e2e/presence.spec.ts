@@ -132,7 +132,7 @@ test("presence, fast sync and concurrent edits in two browser contexts", async (
 
     await Promise.all([pickTool(a.page, "r"), pickTool(b.page, "o")]);
     await Promise.all([
-      dragShape(a.page, { x: 170, y: 190 }, { x: 310, y: 320 }),
+      dragShape(a.page, { x: 285, y: 170 }, { x: 395, y: 275 }),
       dragShape(b.page, { x: 760, y: 180 }, { x: 900, y: 320 }),
     ]);
 
@@ -161,6 +161,30 @@ test("presence, fast sync and concurrent edits in two browser contexts", async (
 
     expect(a.errors).toEqual([]);
     expect(b.errors).toEqual([]);
+  } finally {
+    await a.context.close();
+    await b.context.close();
+  }
+});
+
+test("offline changes survive reconnect alongside a peer's edits", async ({ browser }) => {
+  const board = uniqueBoard("offline");
+  const a = await openBoard(browser, board);
+  const b = await openBoard(browser, board);
+  try {
+    await a.context.setOffline(true);
+    await expect(a.page.getByTestId("conn-status")).toHaveAttribute("data-status", "offline");
+    await drawShape(a.page, { key: "r", from: { x: 420, y: 280 }, to: { x: 600, y: 420 } });
+    await waitForShapeCount(a.page, "rectangle", 1);
+    await drawShape(b.page, { key: "o", from: { x: 760, y: 180 }, to: { x: 900, y: 320 } });
+    await expect(b.page.getByTestId("conn-status")).toHaveAttribute("data-status", "saved");
+    await a.context.setOffline(false);
+    await waitForShapeCount(b.page, "rectangle", 1);
+    await waitForShapeCount(a.page, "ellipse", 1);
+    await a.page.reload();
+    await waitLive(a.page);
+    await waitForShapeCount(a.page, "rectangle", 1);
+    await waitForShapeCount(a.page, "ellipse", 1);
   } finally {
     await a.context.close();
     await b.context.close();
