@@ -4,11 +4,11 @@
  * SESSION_SECRET in $CRAB_SECRETS_DIR/.keys.preview.
  *
  * Preview-only: refuses to run unless BASE is the preview Worker origin
- * (https://crab-board-preview.<subdomain>.workers.dev). It never prints the
+ * (https://crab-board-preview.traipupgmobile.workers.dev). It never prints the
  * secret and only writes the resulting cookie to stdout.
  *
  * Usage:
- *   BASE=https://crab-board-preview.<sub>.workers.dev \
+ *   BASE=https://crab-board-preview.traipupgmobile.workers.dev \
  *     node scripts/mint-session.mjs --email preview-e2e-owner@example.test [--minutes 30] [--raw]
  */
 import { createHash, createHmac } from "node:crypto";
@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const PROD_HOST = "board.mairapvipproforsure.id.vn";
-const PREVIEW_HOST_RE = /^crab-board-preview\.[a-z0-9-]+\.workers\.dev$/i;
+const PREVIEW_HOST_RE = /^crab-board-preview\.traipupgmobile\.workers\.dev$/i;
 const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const MAX_MINUTES = 24 * 60;
 
@@ -27,7 +27,7 @@ function fail(message, code = 2) {
 }
 
 function usage() {
-  console.error("usage: BASE=https://crab-board-preview.<sub>.workers.dev node scripts/mint-session.mjs --email <test@example.test> [--minutes N] [--raw]");
+  console.error("usage: BASE=https://crab-board-preview.traipupgmobile.workers.dev node scripts/mint-session.mjs --email <test@example.test> [--minutes N] [--raw]");
 }
 
 function parseArgs(argv) {
@@ -65,7 +65,7 @@ function assertPreviewBase(raw) {
   } catch {
     fail("BASE is not a valid URL");
   }
-  if (url.protocol !== "https:") fail("BASE must use https");
+  if (url.port || url.protocol !== "https:") fail("BASE must use https");
   if (url.hostname.toLowerCase() === PROD_HOST) fail("refusing to mint a session for production");
   if (!PREVIEW_HOST_RE.test(url.hostname)) fail(`refusing to mint a session for non-preview host ${url.hostname}`);
   if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/")) {

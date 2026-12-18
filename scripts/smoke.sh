@@ -32,7 +32,7 @@ if [ "$HOST" = "$PROD_HOST" ]; then
   KEYS="$SECRETS_DIR/.keys"
 else
   case "$HOST" in
-    crab-board-preview.*.workers.dev|127.0.0.1|localhost) KEYS="$SECRETS_DIR/.keys.preview" ;;
+    crab-board-preview.traipupgmobile.workers.dev|127.0.0.1|localhost) KEYS="$SECRETS_DIR/.keys.preview" ;;
     *)
       echo "error: refusing to send credentials to unrecognised host $HOST" >&2
       exit 2

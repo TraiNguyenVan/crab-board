@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 
 PROD_HOST = "board.mairapvipproforsure.id.vn"
-PREVIEW_HOST_RE = re.compile(r"^crab-board-preview\.[a-z0-9-]+\.workers\.dev$", re.I)
+PREVIEW_HOST_RE = re.compile(r"^crab-board-preview\.traipupgmobile\.workers\.dev$", re.I)
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Safari/537.36"
 
 

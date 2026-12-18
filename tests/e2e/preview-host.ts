@@ -6,8 +6,8 @@
 
 export const PROD_HOST = "board.mairapvipproforsure.id.vn";
 
-/** crab-board-preview.<account-subdomain>.workers.dev */
-export const PREVIEW_HOST_RE = /^crab-board-preview\.[a-z0-9-]+\.workers\.dev$/i;
+/** crab-board-preview.traipupgmobile.workers.dev */
+export const PREVIEW_HOST_RE = /^crab-board-preview\.traipupgmobile\.workers\.dev$/i;
 
 export function isPreviewHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
@@ -18,7 +18,7 @@ export function isPreviewHostname(hostname: string): boolean {
 export function assertPreviewBase(raw: string | undefined): string {
   const value = (raw || "").trim().replace(/\/+$/, "");
   if (!value) {
-    throw new Error("BASE_URL must be set to the preview Worker URL (https://crab-board-preview.<subdomain>.workers.dev)");
+    throw new Error("BASE_URL must be set to the preview Worker URL (https://crab-board-preview.traipupgmobile.workers.dev)");
   }
   let url: URL;
   try {
@@ -26,7 +26,7 @@ export function assertPreviewBase(raw: string | undefined): string {
   } catch {
     throw new Error("BASE_URL is not a valid URL");
   }
-  if (url.protocol !== "https:") {
+  if (url.port || url.protocol !== "https:") {
     throw new Error("refusing preview E2E over a non-HTTPS BASE_URL");
   }
   if (url.hostname.toLowerCase() === PROD_HOST) {

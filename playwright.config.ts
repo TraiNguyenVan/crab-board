@@ -48,7 +48,7 @@ export default defineConfig({
     : [
         {
           name: "chromium",
-          testMatch: /board\.spec\.ts$/,
+          testMatch: /\/(board|dashboard)\.spec\.ts$/,
           use: { ...devices["Desktop Chrome"] },
         },
       ],

@@ -30,7 +30,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PROD_HOST = "board.mairapvipproforsure.id.vn";
-const ALLOWED_HOST_RE = /^(board\.mairapvipproforsure\.id\.vn|crab-board-preview\.[a-z0-9-]+\.workers\.dev|127\.0\.0\.1|localhost)$/i;
+const ALLOWED_HOST_RE = /^(board\.mairapvipproforsure\.id\.vn|crab-board-preview\.traipupgmobile\.workers\.dev|127\.0\.0\.1|localhost)$/i;
 const LOCAL_HOST_RE = /^(127\.0\.0\.1|localhost)$/i;
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
