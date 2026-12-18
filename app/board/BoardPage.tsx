@@ -3,8 +3,8 @@ import { Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { BootConfig } from "../../shared/api";
 import type { Theme } from "../types";
-import { BoardGone } from "./BoardGone";
-import { TopRight } from "./TopRight";
+import { BoardGone, TopRight } from "../ui/board";
+import { ToastProvider } from "../ui/Toast";
 import { useBoardSocket, type BoardApi } from "./useBoardSocket";
 import "./board.css";
 
@@ -22,8 +22,7 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
 
   const handleApi = useCallback((next: BoardApi) => {
     setApi(next);
-    // Kept for debugging and the local Playwright smoke test, like the old page.
-    (window as unknown as { __api?: BoardApi }).__api = next;
+    if (import.meta.env.DEV) (window as unknown as { __api?: BoardApi }).__api = next;
   }, []);
 
   useEffect(() => {
@@ -41,17 +40,6 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
     [cfg, sync.lastSavedAt, sync.status, theme],
   );
 
-  const showToast = useCallback(
-    (message: string) => {
-      try {
-        api?.setToast({ message, duration: 2500, closable: true });
-      } catch {
-        // Placeholder toast is best-effort.
-      }
-    },
-    [api],
-  );
-
   const readonly = !!cfg.view || cfg.level === "view" || sync.readonly;
 
   if (sync.gone) return <BoardGone theme={theme} />;
@@ -64,32 +52,27 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
       data-level={readonly ? "view" : "edit"}
       data-theme={theme}
     >
-      <Excalidraw
-        excalidrawAPI={handleApi}
-        onChange={sync.onChange}
-        initialData={initialData}
-        viewModeEnabled={readonly}
-        theme={theme}
-        name={cfg.board}
-        renderTopRightUI={renderTopRightUI}
-        UIOptions={{ canvasActions: { toggleTheme: false } }}
-      >
-        <MainMenu>
-          <MainMenu.DefaultItems.SaveAsImage />
-          <MainMenu.DefaultItems.Export />
-          <MainMenu.DefaultItems.ToggleTheme onSelect={(next) => setTheme(next === "dark" ? "dark" : "light")} />
-          {!readonly && <MainMenu.DefaultItems.ClearCanvas />}
-          <MainMenu.Separator />
-          <MainMenu.Item onSelect={() => showToast("Share dialog is coming with the UI kit.")}>
-            Share board (placeholder)
-          </MainMenu.Item>
-          <MainMenu.Item onSelect={() => showToast("Board settings are coming with the UI kit.")}>
-            Board settings (placeholder)
-          </MainMenu.Item>
-          <MainMenu.Separator />
-          <MainMenu.DefaultItems.Help />
-        </MainMenu>
-      </Excalidraw>
+      <ToastProvider theme={theme}>
+        <Excalidraw
+          excalidrawAPI={handleApi}
+          onChange={sync.onChange}
+          initialData={initialData}
+          viewModeEnabled={readonly}
+          theme={theme}
+          name={cfg.board}
+          renderTopRightUI={renderTopRightUI}
+          UIOptions={{ canvasActions: { toggleTheme: false } }}
+        >
+          <MainMenu>
+            <MainMenu.DefaultItems.SaveAsImage />
+            <MainMenu.DefaultItems.Export />
+            <MainMenu.DefaultItems.ToggleTheme onSelect={(next) => setTheme(next === "dark" ? "dark" : "light")} />
+            {!readonly && <MainMenu.DefaultItems.ClearCanvas />}
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.Help />
+          </MainMenu>
+        </Excalidraw>
+      </ToastProvider>
     </div>
   );
 }

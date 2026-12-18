@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 const EDIT_KEY = "test-edit-key";
@@ -104,7 +105,9 @@ test.describe("board page v1 sync", () => {
 
     await Promise.all([tabA.goto(boardUrl(board, EDIT_KEY)), tabB.goto(boardUrl(board, EDIT_KEY))]);
     await Promise.all([waitLive(tabA), waitLive(tabB)]);
-    await expect(tabA.locator('[data-testid="role-pill"]')).toHaveAttribute("data-role", "editor");
+    await tabA.getByRole("button", { name: /Account menu/ }).click();
+    await expect(tabA.getByRole("menu").getByText("editor", { exact: true })).toBeVisible();
+    await tabA.keyboard.press("Escape");
 
     // Tab A draws; the debounced (600 ms) save reaches the room and is broadcast to tab B.
     await drawRectangle(tabA);
@@ -166,7 +169,9 @@ test.describe("board page v1 sync", () => {
     await viewer.waitForSelector('[data-testid="board-page"]');
     await expect(viewer.locator('[data-testid="board-page"]')).toHaveAttribute("data-level", "view");
     await expect(viewer.locator('[data-testid="conn-status"]')).toHaveAttribute("data-status", "readonly");
-    await expect(viewer.locator('[data-testid="role-pill"]')).toHaveAttribute("data-role", "viewer");
+    await viewer.getByRole("button", { name: /Account menu/ }).click();
+    await expect(viewer.getByRole("menu").getByText("viewer", { exact: true })).toBeVisible();
+    await viewer.keyboard.press("Escape");
     expect(await viewer.evaluate(() => !!window.__api?.getAppState().viewModeEnabled)).toBe(true);
 
     // Viewers still see the scene.
@@ -193,4 +198,30 @@ test.describe("board page v1 sync", () => {
     expect(errors).toEqual([]);
     await viewerContext.close();
   });
+});
+
+test("owner adds a viewer and sees the deletion notice on the open board", async ({ page }) => {
+  const board = uniqueBoard("owner");
+  const payload = Buffer.from(JSON.stringify({
+    sub: board, email: board + "@example.test", name: "Test owner",
+    exp: Math.floor(Date.now() / 1000) + 300,
+  })).toString("base64url");
+  const signature = createHmac("sha256", "test-session-secret-0123456789abcdef").update(payload).digest("base64url");
+  await page.context().addCookies([{ name: "crab_session", value: payload + "." + signature, url: BASE_URL }]);
+  await page.goto("/?board=" + board);
+  await waitLive(page);
+  await page.getByRole("button", { name: "Share board" }).click();
+  const dialog = page.getByRole("dialog");
+  const email = "reader@example.test";
+  await dialog.getByPlaceholder("name@gmail.com").fill(email);
+  const added = page.waitForResponse(r => r.url().includes("/api/board/member?") && r.request().method() === "POST");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  expect((await added).ok()).toBe(true);
+  await expect(dialog.getByLabel("Role for " + email)).toHaveValue("viewer");
+  const meta = await page.request.get("/api/board/meta?board=" + board);
+  expect((await meta.json()).members).toContainEqual(expect.objectContaining({ email, role: "viewer" }));
+  await page.keyboard.press("Escape");
+  const deleted = await page.request.post("/api/board/delete?board=" + board, { data: { confirm: board } });
+  expect(deleted.ok()).toBe(true);
+  await expect(page.getByRole("alertdialog")).toContainText("This board is gone");
 });

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
@@ -104,9 +105,27 @@ function excalidrawLocalAssets(): Plugin {
   };
 }
 
+// Serve only the gallery in dev. Keep unknown routes and the Worker root intact.
+const gallery: Plugin = {
+  name: "crab-dev-gallery",
+  configureServer(server) {
+    server.middlewares.use(async (req, res, next) => {
+      if (req.method !== "GET" || !/^\/dev\/ui\/?$/.test(req.url?.split("?")[0] ?? "")) return next();
+      try {
+        const html = await readFile(resolve(server.config.root, "index.html"), "utf8");
+        const page = await server.transformIndexHtml("/index.html", html);
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(page);
+      } catch (error) {
+        next(error);
+      }
+    });
+  },
+};
+
 // One build produces the Worker (worker/index.ts) and the client assets
 // (index.html + public/). Pick the target with CLOUDFLARE_ENV=preview.
 export default defineConfig({
-  plugins: [react(), tailwindcss(), cloudflare(), excalidrawLocalAssets()],
+  plugins: [gallery, react(), tailwindcss(), cloudflare(), excalidrawLocalAssets()],
   build: { sourcemap: true },
 });
