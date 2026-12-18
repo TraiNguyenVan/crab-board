@@ -1,0 +1,174 @@
+@font-face {
+  font-family: Assistant;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/Assistant-Regular-PLF2XOGW.woff2") format("woff2");
+}
+@font-face {
+  font-family: Assistant;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/Assistant-Medium-DZ25RZU3.woff2") format("woff2");
+}
+@font-face {
+  font-family: Assistant;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/Assistant-SemiBold-CZ5MX6FK.woff2") format("woff2");
+}
+@font-face {
+  font-family: Assistant;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/Assistant-Bold-ZDZZ6JHA.woff2") format("woff2");
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: Assistant, system-ui, sans-serif;
+  background: #fff;
+  color: #1b1b1f;
+}
+
+.crab-board {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.crab-topright {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px;
+  font-family: Assistant, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-primary-color, #1b1b1f);
+}
+
+.crab-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--island-bg-color, #fff);
+  border: 1px solid var(--default-border-color, #ebebeb);
+  font-weight: 600;
+}
+
+.crab-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #868e96;
+}
+
+.crab-status-live .crab-status-dot,
+.crab-status-saved .crab-status-dot {
+  background: #2f9e44;
+}
+.crab-status-saving .crab-status-dot,
+.crab-status-connecting .crab-status-dot {
+  background: #e8590c;
+}
+.crab-status-offline .crab-status-dot,
+.crab-status-error .crab-status-dot {
+  background: #e03131;
+}
+.crab-status-readonly .crab-status-dot {
+  background: #6965db;
+}
+
+.crab-role {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #ececf4;
+  color: #5c5c5c;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.crab-placeholder-control {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--default-border-color, #ebebeb);
+  background: var(--island-bg-color, #fff);
+  color: var(--text-primary-color, #1b1b1f);
+  font: 600 13px/1 Assistant, system-ui, sans-serif;
+  cursor: default;
+  opacity: 0.72;
+}
+
+.crab-gone {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #fff;
+  color: #1b1b1f;
+  font-family: Assistant, system-ui, sans-serif;
+}
+
+.crab-gone[data-theme="dark"] {
+  background: #121212;
+  color: #e9ecef;
+}
+
+.crab-gone-card {
+  max-width: 440px;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px solid #ebebeb;
+  box-shadow: 0 7px 14px rgba(0, 0, 0, 0.06);
+  background: inherit;
+}
+
+.crab-gone-card h1 {
+  margin: 0 0 8px;
+  font-size: 24px;
+}
+
+.crab-gone-card p {
+  margin: 0 0 20px;
+  color: #5c5c5c;
+}
+
+.crab-gone[data-theme="dark"] .crab-gone-card {
+  border-color: #343a40;
+}
+
+.crab-gone[data-theme="dark"] .crab-gone-card p {
+  color: #adb5bd;
+}
+
+.crab-gone-link {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  background: #6965db;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.crab-gone-link:hover {
+  background: #5753d0;
+}
