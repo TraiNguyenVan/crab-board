@@ -1,14 +1,14 @@
-import type { Handler } from "hono";
-import type { BoardSummary } from "../../shared/api";
+import type { Context, Handler } from "hono";
+import type { BoardSummary, HomeConfig } from "../../shared/api";
 import type { AccessLevel, AppEnv } from "../access";
 import { boardOf, keyLevelOf } from "../access";
 import { readSession } from "../auth";
 import { html } from "../http";
 import { noAccessPage } from "../pages/noaccess";
 import { landingPage } from "../pages/signin";
-import { spaShell } from "../pages/spa-shell";
+import { homeShell, spaShell } from "../pages/spa-shell";
 import { getBoard, regCall, rememberUser } from "../registry-client";
-import type { BoardRecord, BootConfig, Level, Role } from "../types";
+import type { BoardRecord, BootConfig, Level, Role, SessionPayload } from "../types";
 
 export const joinRoute: Handler<AppEnv> = async (c) => {
   const url = new URL(c.req.url);
@@ -30,6 +30,27 @@ export const joinRoute: Handler<AppEnv> = async (c) => {
   return html(noAccessPage({ user, board: "that invite", clientId: c.env.GOOGLE_CLIENT_ID }), 404);
 };
 
+/** The signed-in boards page: the SPA shell with the user's boards injected as `window.__HOME`. */
+async function homeResponse(
+  c: Context<AppEnv>,
+  user: SessionPayload,
+  error: string | null,
+  status = 200,
+): Promise<Response> {
+  const { boards, owned, cap } = await regCall<{ boards?: BoardSummary[]; owned?: number; cap?: number }>(
+    c.env,
+    "/boards?email=" + encodeURIComponent(String(user.email).toLowerCase()),
+  );
+  const home: HomeConfig = {
+    user: { email: user.email, name: String(user.name || ""), picture: String(user.picture || "") },
+    boards: boards || [],
+    owned: owned ?? 0,
+    cap: cap ?? 0,
+    error: error || null,
+  };
+  return homeShell(c.env.ASSETS, home, new URL(c.req.url), status);
+}
+
 export const rootRoute: Handler<AppEnv> = async (c) => {
   const url = new URL(c.req.url);
   const env = c.env;
@@ -44,21 +65,7 @@ export const rootRoute: Handler<AppEnv> = async (c) => {
     }
     if (user) {
       await rememberUser(env, user);
-      const { boards, owned, cap } = await regCall<{
-        boards: BoardSummary[];
-        owned: number;
-        cap: number;
-      }>(env, "/boards?email=" + encodeURIComponent(String(user.email).toLowerCase()));
-      return html(
-        landingPage({
-          user,
-          boards,
-          owned,
-          cap,
-          clientId: env.GOOGLE_CLIENT_ID,
-          error: url.searchParams.get("error"),
-        }),
-      );
+      return homeResponse(c, user, url.searchParams.get("error"));
     }
   }
 
@@ -93,10 +100,7 @@ export const rootRoute: Handler<AppEnv> = async (c) => {
         meta = created.board;
         role = created.board.owner === email ? "owner" : null;
       } else if (created && created.error) {
-        return html(
-          landingPage({ user, boards: [], clientId: env.GOOGLE_CLIENT_ID, error: created.error }),
-          429,
-        );
+        return homeResponse(c, user, created.error, 429);
       }
     }
   }

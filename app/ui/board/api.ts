@@ -29,10 +29,11 @@ export const apiUrl = (cfg: Pick<BootConfig, "board" | "key">, path: string, ext
   return `${path}?${q}`;
 };
 
-async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+export async function request<T>(url: string, method = "GET", body?: unknown, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
+      ...init,
       method,
       credentials: "same-origin",
       headers: body === undefined ? undefined : { "content-type": "application/json" },

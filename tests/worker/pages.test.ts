@@ -25,6 +25,12 @@ function extractCfg(html: string): Record<string, unknown> {
   return JSON.parse(match[1]) as Record<string, unknown>;
 }
 
+function extractHome(html: string): Record<string, unknown> {
+  const match = html.match(/window\.__HOME = (\{.*?\});<\/script>/s);
+  if (!match) throw new Error(`no __HOME in HTML: ${html.slice(0, 400)}`);
+  return JSON.parse(match[1]) as Record<string, unknown>;
+}
+
 describe("server-rendered pages", () => {
   it("serves the privacy page with HTML headers", async () => {
     const res = await fetchWorker("/privacy");
@@ -53,6 +59,10 @@ describe("server-rendered pages", () => {
       expect(html).toContain('id="gsi"');
       expect(html).toContain('id="who"');
       expect(html).not.toContain("Your boards");
+      // look A: the sketch script is a stable built asset, loaded as a module
+      expect(html).toContain('<script type="module" src="/assets/signin.js"></script>');
+      expect(html).toContain("data-demo");
+      expect(html).toContain("prefers-color-scheme:dark");
     }
   });
 
@@ -66,7 +76,7 @@ describe("server-rendered pages", () => {
     expect(html).not.toContain("window.__CFG");
   });
 
-  it("shows the signed-in landing page with boards, actions and error escaping", async () => {
+  it("serves the boards SPA shell with the user's boards for a signed-in visit to /", async () => {
     const owner = makeUser("landingowner");
     const viewer = makeUser("landingviewer");
     const cookie = await rememberUser(owner);
@@ -75,31 +85,33 @@ describe("server-rendered pages", () => {
     const viewerCookie = await sessionCookie(viewer);
     await joinViaInvite(viewerCookie, token);
 
-    const res = await fetchWorker("/?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E", {
-      headers: { Cookie: cookie },
-    });
+    const res = await fetchWorker("/?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E", { headers: { Cookie: cookie } });
     expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
-    expect(html).toContain("Your boards");
-    expect(html).toContain(`Signed in as ${owner.email}`);
-    expect(html).toContain(title);
-    expect(html).toContain(`/&#8203;${name}`);
-    expect(html).toContain('data-act="rename"');
-    expect(html).toContain('data-act="delete"');
-    expect(html).toContain("1 of 5 used");
-    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("<title>Your boards · Crab Board</title>");
+    expect(html).toContain('<div id="root"></div>');
+    expect(html).not.toContain("window.__CFG");
+    // a hostile ?error= can never break out of the inline script
     expect(html).not.toContain("<script>alert(1)</script>");
+    const home = extractHome(html);
+    expect(home).toMatchObject({
+      user: { email: owner.email, name: owner.name, picture: owner.picture },
+      owned: 1,
+      cap: 5,
+      error: "<script>alert(1)</script>",
+    });
+    expect((home.boards as { name: string; title: string; role: string }[])).toEqual([
+      expect.objectContaining({ name, title, role: "owner" }),
+    ]);
 
-    const viewerLanding = await fetchWorker("/", { headers: { Cookie: viewerCookie } });
-    expect(viewerLanding.status).toBe(200);
-    const viewerHtml = await viewerLanding.text();
-    expect(viewerHtml).toContain(`/&#8203;${name}`);
-    expect(viewerHtml).toContain('data-act="leave"');
-    expect(viewerHtml).not.toContain('data-act="delete"');
-    expect(viewerHtml).toContain('class="pill viewer"');
+    const viewerHome = extractHome(await (await fetchWorker("/", { headers: { Cookie: viewerCookie } })).text());
+    expect((viewerHome.boards as { name: string; role: string }[]).map((b) => [b.name, b.role])).toEqual([[name, "viewer"]]);
+    expect(viewerHome).toMatchObject({ owned: 0, error: null });
   });
 
-  it("shows a disabled create form at the board cap and returns 429 when auto-creating", async () => {
+  it("serves the boards shell at the board cap, and 429 with the message when auto-creating", async () => {
     const owner = makeUser("capowner");
     const cookie = await rememberUser(owner);
     for (let i = 0; i < 5; i++) {
@@ -108,18 +120,16 @@ describe("server-rendered pages", () => {
     }
     const landing = await fetchWorker("/", { headers: { Cookie: cookie } });
     expect(landing.status).toBe(200);
-    const html = await landing.text();
-    expect(html).toContain("5 of 5 used");
-    expect(html).toContain("You have reached the board limit. Delete a board to free a slot.");
-    expect(html).toContain("disabled");
+    expect(extractHome(await landing.text())).toMatchObject({ owned: 5, cap: 5 });
 
     const fresh = makeBoardName("overcap");
     const auto = await fetchWorker(`/?board=${fresh}`, { headers: { Cookie: cookie } });
     expect(auto.status).toBe(429);
     const autoHtml = await auto.text();
-    expect(autoHtml).toContain("board limit reached");
-    expect(autoHtml).toContain("Your boards");
     expect(autoHtml).not.toContain("window.__CFG");
+    const home = extractHome(autoHtml);
+    expect(home.error).toBe("board limit reached");
+    expect((home.boards as unknown[]).length).toBe(5);
   });
 
   it("serves the board shell with edit key config and sets the key cookie", async () => {

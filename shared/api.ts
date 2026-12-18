@@ -29,6 +29,16 @@ export interface BootConfig {
   user: { email: string; name: string; picture: string } | null;
 }
 
+/** `window.__HOME`, injected by the Worker into the signed-in boards page (no board in the URL). */
+export interface HomeConfig {
+  user: { email: string; name: string; picture: string };
+  boards: BoardSummary[];
+  owned: number;
+  cap: number;
+  /** One-line notice from the server (e.g. `?error=` or the board-limit message). */
+  error: string | null;
+}
+
 export interface BoardSummary {
   name: string;
   title: string;
