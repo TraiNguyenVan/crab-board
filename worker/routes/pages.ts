@@ -6,7 +6,7 @@ import { readSession } from "../auth";
 import { html } from "../http";
 import { noAccessPage } from "../pages/noaccess";
 import { landingPage } from "../pages/signin";
-import { boardPage } from "../pages/shell";
+import { spaShell } from "../pages/spa-shell";
 import { getBoard, regCall, rememberUser } from "../registry-client";
 import type { BoardRecord, BootConfig, Level, Role } from "../types";
 
@@ -123,16 +123,7 @@ export const rootRoute: Handler<AppEnv> = async (c) => {
     user: user ? { email: user.email, name: user.name as string, picture: user.picture as string } : null,
   };
 
-  const headers: Record<string, string> = {};
-  if (key) headers["set-cookie"] = `board_key=${key}; Path=/; SameSite=Lax; HttpOnly; Secure`;
-
-  let version = "1";
-  try {
-    const h = await env.ASSETS.fetch(new Request(new URL("/app.js", url), { method: "HEAD" }));
-    version = (h.headers.get("etag") || String(Date.now())).replace(/"/g, "");
-  } catch {
-    // assets unavailable (for example in unit tests): keep a stable fallback version
-  }
-
-  return html(boardPage({ cfg, version }), 200, headers);
+  const response = await spaShell(env.ASSETS, cfg, url);
+  if (key) response.headers.append("set-cookie", `board_key=${key}; Path=/; SameSite=Lax; HttpOnly; Secure`);
+  return response;
 };

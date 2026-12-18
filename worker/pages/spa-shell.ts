@@ -6,6 +6,7 @@
  * title, user name or key containing `</script>` or `<!--` can never break
  * out of the inline script.
  */
+import { esc } from "./shared";
 import type { BootConfig } from "../../shared/api";
 
 export const BOOT_CONFIG_MARKER = "<!--crab:cfg-->";
@@ -60,7 +61,7 @@ export async function spaShell(assets: AssetFetcher, cfg: BootConfig, requestUrl
   if (!asset.ok) {
     throw new Error(`spa shell missing: /index.html (${asset.status})`);
   }
-  const html = await asset.text();
+  const html = (await asset.text()).replace("<title>Crab Board</title>", () => `<title>Board - ${esc(cfg.board)}</title>`);
   return new Response(injectBootConfig(html, cfg), {
     status: 200,
     headers: {
