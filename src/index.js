@@ -12,6 +12,8 @@
  *   POST /api/board/member     add or change a member (owner)
  *   DEL  /api/board/member     remove a member (owner) or leave (self)
  *   POST /api/board/invite     mint an invite link (owner/editor)
+ *   POST /api/board/rename     {title} (owner)
+ *   POST /api/board/delete     {confirm: <board id>} wipe scene + registry record (owner)
  *   GET  /api/scene            {"rev","elements","files"}
  *   POST /api/save             {"elements","files"} -> {"rev"}   (edit only)
  *   WS   /api/ws               init + live broadcast of every save
@@ -143,11 +145,13 @@ export default {
           }
           if (user) {
             await rememberUser(env, user);
-            const { boards } = await regCall(env, "/boards?email=" + encodeURIComponent(user.email.toLowerCase()));
+            const { boards, owned, cap } = await regCall(env, "/boards?email=" + encodeURIComponent(user.email.toLowerCase()));
             return html(
               landingPage({
                 user,
                 boards,
+                owned,
+                cap,
                 clientId: env.GOOGLE_CLIENT_ID,
                 error: url.searchParams.get("error"),
               }),
@@ -274,8 +278,8 @@ async function api(req, env, url) {
   if (path === "/api/me") {
     const user = await readSession(req, env);
     if (!user) return json({ user: null, boards: [] });
-    const { boards } = await regCall(env, "/boards?email=" + encodeURIComponent(user.email.toLowerCase()));
-    return json({ user, boards });
+    const { boards, owned, cap } = await regCall(env, "/boards?email=" + encodeURIComponent(user.email.toLowerCase()));
+    return json({ user, boards, owned, cap });
   }
 
   if (path === "/api/boards" && req.method === "POST") {
@@ -366,8 +370,27 @@ async function api(req, env, url) {
       method: "POST",
       body: JSON.stringify({ board: acc.board, title: (body && body.title) || "", actor: acc.user.email.toLowerCase() }),
     });
-    if (out.error) return json({ error: out.error }, 403);
+    if (out.error) return json({ error: out.error }, out.error.includes("empty") ? 400 : 403);
     return json({ ok: true, title: out.board.title });
+  }
+
+  if (path === "/api/board/delete" && req.method === "POST") {
+    const acc = await accessFor(env, req, url);
+    // only a signed-in owner: a ?k= key link never grants delete
+    if (!acc.user || acc.role !== "owner") return json({ error: "only the owner can delete a board" }, 403);
+    const body = await req.json().catch(() => null);
+    if (!body || body.confirm !== acc.board) return json({ error: "type the board id to confirm" }, 400);
+    // wipe the scene first: if this fails the board stays registered and can be retried
+    const wipe = await env.ROOM.get(env.ROOM.idFromName(acc.board)).fetch(
+      new Request("https://room/internal/wipe", { method: "POST" }),
+    );
+    if (!wipe.ok) return json({ error: "could not clear the board, try again" }, 500);
+    const out = await regCall(env, "/delete", {
+      method: "POST",
+      body: JSON.stringify({ board: acc.board, actor: acc.user.email.toLowerCase() }),
+    });
+    if (out.error) return json({ error: out.error }, 403);
+    return json({ ok: true });
   }
 
   // ------------------------------------------------- scene / save / websocket

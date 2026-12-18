@@ -127,6 +127,18 @@
 
   const roleOf = () => (meta && meta.role) || cfg.role || (cfg.view ? "viewer" : "editor");
   const canShare = () => !!(cfg.canShare || (meta && meta.canShare));
+  // a signed-in member who is not the owner may leave (key-link guests have nothing to leave)
+  const canLeave = () => !!(cfg.user && meta && meta.signedIn && meta.role && meta.role !== "owner");
+
+  async function leaveBoard() {
+    if (!confirm("Leave this board? You will lose access until someone invites you again.")) return;
+    const r = await fetch(
+      "/api/board/member?board=" + encodeURIComponent(board) + "&email=" + encodeURIComponent(cfg.user.email),
+      { method: "DELETE" },
+    );
+    if (r.ok) location.href = "/";
+    else toast(((await r.json().catch(() => ({}))).error) || "Could not leave.", "err");
+  }
 
   // ---------------------------------------------------------------- top-right group
   function renderTop() {
@@ -155,6 +167,7 @@
           </div>
           <div class="crab-sep"></div>
           <a class="crab-menu-item" role="menuitem" href="/">${ICON.boards}<span>Boards</span></a>
+          ${canLeave() ? `<button class="crab-menu-item" role="menuitem" id="crab-leave" type="button">${ICON.logout}<span>Leave board</span></button>` : ""}
           ${
             user
               ? `<button class="crab-menu-item" role="menuitem" id="crab-out" type="button">${ICON.logout}<span>Sign out</span></button>`
@@ -169,6 +182,8 @@
       e.stopPropagation();
       setMenu(!menuOpen);
     });
+    const leave = top.querySelector("#crab-leave");
+    if (leave) leave.addEventListener("click", leaveBoard);
     const out = top.querySelector("#crab-out");
     if (out)
       out.addEventListener("click", async () => {
@@ -188,6 +203,32 @@
     }
     const t = top.querySelector("#crab-status-text");
     if (t) t.textContent = st.label;
+    if (st.k === "off") checkGone();
+  }
+
+  // Excalidraw reconnects on its own when the socket drops. If the board was deleted (or our
+  // access removed) the meta call now says so; show a notice instead of an endless reconnect.
+  let goneTimer = null;
+  function checkGone() {
+    if (goneTimer || !cfg.user) return;
+    goneTimer = setTimeout(async () => {
+      goneTimer = null;
+      try {
+        const r = await fetch("/api/board/meta?board=" + encodeURIComponent(board), { credentials: "same-origin" });
+        if (r.status === 403 || r.status === 404 || r.status === 401) showGone();
+      } catch (e) {}
+    }, 1500);
+  }
+  function showGone() {
+    if (document.getElementById("crab-gone")) return;
+    const g = document.createElement("div");
+    g.id = "crab-gone";
+    g.className = "crab-gone";
+    g.innerHTML = `<div class="crab-dialog" role="alertdialog" aria-modal="true"><div class="crab-dialog-body">
+      <h3>This board is gone</h3>
+      <p class="crab-hint">It was deleted, or your access to it was removed.</p>
+      <p><a class="crab-btn primary" href="/">${ICON.boards}Your boards</a></p></div></div>`;
+    document.body.appendChild(g);
   }
 
   function setMenu(open) {
@@ -204,7 +245,10 @@
   async function loadMeta() {
     try {
       const r = await fetch("/api/board/meta?board=" + encodeURIComponent(board), { credentials: "same-origin" });
-      if (r.ok) meta = await r.json();
+      if (r.ok) {
+        meta = await r.json();
+        if (meta.title) document.title = meta.title + " · Crab Board";
+      }
     } catch (e) {}
     const wasOpen = menuOpen;
     renderTop();
@@ -280,7 +324,16 @@
 
     overlay.innerHTML = frame(
       title,
-      `<div class="crab-label" style="margin-top:14px">People with access</div>
+      `${
+        canManage
+          ? `<div class="crab-label" style="margin-top:14px">Board title</div>
+             <div class="crab-row">
+               <input type="text" id="crab-title" maxlength="80" value="${esc(title)}" aria-label="Board title" autocomplete="off" style="flex:1">
+               <button class="crab-btn" id="crab-title-save" type="button">Save</button>
+             </div>`
+          : ""
+      }
+       <div class="crab-label" style="margin-top:14px">People with access</div>
        ${list || `<p class="crab-hint">Only you, so far.</p>`}
        ${
          canManage
@@ -308,8 +361,48 @@
        }`,
     );
 
+    const zone = canManage
+      ? `<div class="crab-danger-zone"><div class="crab-label">Danger zone</div>
+           <div class="crab-row"><span class="crab-hint" style="flex:1;margin:0">Permanently delete this board and its history.</span>
+           <button class="crab-btn danger" id="crab-delete" type="button">${ICON.trash}Delete board…</button></div></div>`
+      : canLeave()
+        ? `<div class="crab-danger-zone"><div class="crab-row"><span class="crab-hint" style="flex:1;margin:0">Stop seeing this board in your list.</span>
+           <button class="crab-btn" id="crab-leave-btn" type="button">${ICON.logout}Leave board</button></div></div>`
+        : "";
+    const bodyEl = overlay.querySelector(".crab-dialog-body");
+    if (bodyEl && zone) bodyEl.insertAdjacentHTML("beforeend", zone);
+
     wireClose();
     const q = (sel) => overlay.querySelector(sel);
+
+    const save = q("#crab-title-save");
+    if (save) {
+      const doSave = async () => {
+        const title = q("#crab-title").value.trim();
+        if (!title) return toast("Title cannot be empty.", "err");
+        save.disabled = true;
+        const r = await fetch("/api/board/rename?board=" + encodeURIComponent(board), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title }),
+        });
+        const j = await r.json().catch(() => ({}));
+        save.disabled = false;
+        if (r.ok) {
+          toast("Renamed.");
+          await loadMeta();
+          renderDialog();
+        } else toast(j.error || "Could not rename.", "err");
+      };
+      save.addEventListener("click", doSave);
+      q("#crab-title").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") doSave();
+      });
+    }
+    const del = q("#crab-delete");
+    if (del) del.addEventListener("click", renderDelete);
+    const lv = q("#crab-leave-btn");
+    if (lv) lv.addEventListener("click", leaveBoard);
 
     overlay.querySelectorAll("select[data-email]").forEach((sel) => {
       sel.addEventListener("change", async () => {
@@ -401,6 +494,46 @@
           toast("Press Ctrl/Cmd+C to copy.");
         }
       });
+  }
+
+  // typed-id confirmation, same rule the server enforces
+  function renderDelete() {
+    const title = (meta && meta.title) || board;
+    overlay.innerHTML = `
+      <div class="crab-dialog" role="dialog" aria-modal="true" aria-label="Delete ${esc(title)}" tabindex="-1">
+        <div class="crab-dialog-head"><h3>Delete “${esc(title)}”?</h3>
+          <button class="crab-icon-btn" id="crab-close" type="button" aria-label="Close" title="Close">${ICON.close}</button></div>
+        <div class="crab-dialog-body">
+          <p class="crab-hint">This permanently deletes the drawing, its history and everyone's access. It cannot be undone.</p>
+          <div class="crab-label">Type <b>${esc(board)}</b> to confirm</div>
+          <input type="text" id="crab-confirm" autocomplete="off" aria-label="Board id" style="width:100%">
+          <div class="crab-row" style="margin-top:14px;justify-content:flex-end">
+            <button class="crab-btn" id="crab-cancel" type="button">Cancel</button>
+            <button class="crab-btn danger" id="crab-confirm-go" type="button" disabled>Delete forever</button>
+          </div>
+        </div>
+      </div>`;
+    wireClose();
+    const inp = overlay.querySelector("#crab-confirm");
+    const go = overlay.querySelector("#crab-confirm-go");
+    inp.focus();
+    inp.addEventListener("input", () => {
+      go.disabled = inp.value !== board;
+    });
+    overlay.querySelector("#crab-cancel").addEventListener("click", renderDialog);
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      const r = await fetch("/api/board/delete?board=" + encodeURIComponent(board), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: inp.value }),
+      });
+      if (r.ok) location.href = "/";
+      else {
+        go.disabled = false;
+        toast(((await r.json().catch(() => ({}))).error) || "Could not delete.", "err");
+      }
+    });
   }
 
   function wireClose() {
