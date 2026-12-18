@@ -825,3 +825,11 @@ describe("cursor, thumbnail and coordinate helpers", () => {
     ]);
   });
 });
+
+it("restores fractional stacking order across reconnects, including tied inserts and local winners", () => {
+  const indexed = (id: string, index: string) => el(id, 1, 1, { index });
+  const stored = [indexed("top", "a2"), el("legacy"), indexed("z", "a1"), indexed("a", "a1")];
+  const merged = mergeInitElements(stored, [indexed("bottom", "a0")]);
+  expect(merged.map(e => e.id)).toEqual(["bottom", "legacy", "a", "z", "top"]);
+  expect(mergeInitElements(merged, [])).toEqual(merged);
+});

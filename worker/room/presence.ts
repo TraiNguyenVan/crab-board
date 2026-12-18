@@ -86,7 +86,7 @@ export function parseCursor(raw: Record<string, unknown>): CursorPayload | null 
   return out;
 }
 
-/** Fixed one-second window limiter per peer id (25 messages per second). */
+/** Rolling one-second window limiter per peer id (25 messages per second). */
 export class CursorLimiter {
   private readonly limit: number;
   private readonly windows = new Map<string, number[]>();

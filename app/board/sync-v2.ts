@@ -1,3 +1,4 @@
+import { sceneOrder } from "../../shared/protocol";
 /**
  * Pure state machine for the v2 board protocol (shared/protocol.ts).
  *
@@ -145,7 +146,7 @@ export function referencedFileIds(elements: readonly El[]): string[] {
 
 /**
  * Apply winning pending local elements over a server `init` element list,
- * preserving server order and appending local-only winners.
+ * restoring stacking order after applying local-only winners.
  */
 export function mergeInitElements(server: readonly El[], winners: readonly El[]): El[] {
   const byId = new Map<string, El>();
@@ -158,7 +159,7 @@ export function mergeInitElements(server: readonly El[], winners: readonly El[])
     if (!byId.has(el.id)) order.push(el.id);
     byId.set(el.id, el);
   }
-  return order.map((id) => byId.get(id)!);
+  return sceneOrder(order.map((id) => byId.get(id)!));
 }
 
 /**

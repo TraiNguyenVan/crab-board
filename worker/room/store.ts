@@ -12,7 +12,7 @@
  */
 import type { El, Files, FileData } from "../../shared/protocol";
 import type { SceneDoc } from "../types";
-import { incomingWins } from "../../shared/protocol";
+import { incomingWins, sceneOrder } from "../../shared/protocol";
 import { legacyFileBody, type StoredFileBody } from "./files";
 import { mergePatch, normalizeEl, type StoredVersion } from "./merge";
 import type { SnapshotPayload } from "./history";
@@ -226,7 +226,7 @@ export class RoomStore {
       const el = this.rowToElement(row);
       if (el) out.push(el);
     }
-    return out;
+    return sceneOrder(out);
   }
 
   getElementRows(): ElementRow[] {
