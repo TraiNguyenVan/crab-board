@@ -3,6 +3,7 @@
  *
  * Schema:
  *   el   (id, version, nonce, deleted, at, json)
+ *        compacted tombstones keep id/version/nonce/deleted with json NULL and at 0
  *   file (id, mime, created, data)          -- stored JSON body in data BLOB
  *   snap (id, at, by, count, gz)
  *   kv   (k, v)                              -- seq, rev, appState, thumb, lastSnapAt, migrated, ...
@@ -78,6 +79,8 @@ export interface SnapshotRow extends SnapshotMeta {
 export class RoomStore {
   private readonly ctx: DurableObjectState;
   private schemaReady = false;
+
+  static readonly VERSION_LOOKUP_CHUNK = 100;
 
   constructor(ctx: DurableObjectState) {
     this.ctx = ctx;
@@ -258,6 +261,30 @@ export class RoomStore {
     return map;
   }
 
+  /**
+   * Version metadata for only the ids a patch mentions, looked up in chunks of
+   * 100 bound parameters. Includes compacted deleted rows (json IS NULL).
+   */
+  getStoredVersionsFor(ids: readonly string[]): Map<string, StoredVersion> {
+    const unique = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+    const map = new Map<string, StoredVersion>();
+    for (let i = 0; i < unique.length; i += RoomStore.VERSION_LOOKUP_CHUNK) {
+      const chunk = unique.slice(i, i + RoomStore.VERSION_LOOKUP_CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this
+        .sql()
+        .exec<{ id: string; version: number | null; nonce: number | null }>(
+          `SELECT id, version, nonce FROM el WHERE id IN (${placeholders})`,
+          ...chunk,
+        )
+        .toArray();
+      for (const r of rows) {
+        map.set(rowText(r.id), { version: rowNumber(r.version), versionNonce: rowNumber(r.nonce) });
+      }
+    }
+    return map;
+  }
+
   putElement(el: El, at: number): void {
     const normalized = normalizeEl(el);
     if (!normalized) return;
@@ -282,10 +309,28 @@ export class RoomStore {
     for (const el of winners) this.putElement(el, at);
   }
 
-  deleteTombstonesOlderThan(cutoff: number): number {
-    const before = this.sql().exec<{ n: number }>("SELECT COUNT(*) AS n FROM el WHERE deleted = 1 AND at < ?", cutoff).toArray();
-    this.sql().exec("DELETE FROM el WHERE deleted = 1 AND at < ?", cutoff);
+  /**
+   * Compact deleted rows older than the cutoff: drop their JSON payload and
+   * timestamp but keep id/version/nonce so stale replays still lose the merge
+   * and a restore bumps above the last deleted version.
+   */
+  compactTombstonesOlderThan(cutoff: number): number {
+    const before = this.sql()
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM el WHERE deleted = 1 AND at < ? AND json IS NOT NULL",
+        cutoff,
+      )
+      .toArray();
+    this.sql().exec(
+      "UPDATE el SET json = NULL, at = 0 WHERE deleted = 1 AND at < ? AND json IS NOT NULL",
+      cutoff,
+    );
     return rowNumber(before[0]?.n, 0);
+  }
+
+  /** Backwards-compatible name; now compacts instead of deleting rows. */
+  deleteTombstonesOlderThan(cutoff: number): number {
+    return this.compactTombstonesOlderThan(cutoff);
   }
 
   // ---------------------------------------------------------------- files

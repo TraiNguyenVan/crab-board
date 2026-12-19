@@ -71,6 +71,13 @@ Other safeguards:
 
 - A viewer's `POST /api/save` returns `403 { "error": "read-only" }`; viewer WebSocket saves get
   an `error` message. File, thumbnail and restore writes are also refused for `view` access.
+- Incoming patches (v1 `/api/save` and `save`, v2 `patch`) are validated before merging. A patch
+  accepts at most 2000 elements; each element must have a non-empty id of at most 256 UTF-8 bytes,
+  safe integer `version` and `versionNonce` in `0..2147483647`, and optional boolean `isDeleted`;
+  its serialized JSON must be at most 128 KiB UTF-8, and the serialized elements array at most
+  2 MiB UTF-8. Invalid patches are rejected whole: HTTP returns `400 { "error": "invalid-patch" }`,
+  and WebSockets send `{ "type": "error", "error": "invalid-patch" }` without changing the scene.
+  Legacy stored scenes with missing version metadata remain readable and importable (`0` defaults).
 - Uploaded files are JSON bodies capped at 2 MB (`PUT /api/file`), and thumbnails are SVGs capped
   at 80 KB (`PUT /api/board/thumb`). The thumbnail sanitizer rejects `<script`, `on*=`
   attributes, `javascript:` URLs and `<foreignObject`, and `GET` serves thumbnails with
@@ -203,7 +210,7 @@ Scene, files, thumbnails and history:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/scene?board=...` | `{ rev, elements, files, appState }` (v1-compatible scene view) |
-| `POST` | `/api/save?board=...` | body `{ elements, files, appState? }`; edit only, returns `{ rev }`; viewer -> `403 read-only` |
+| `POST` | `/api/save?board=...` | body `{ elements, files, appState? }`; edit only, returns `{ rev }`; viewer -> `403 read-only`; invalid patch -> `400 invalid-patch` |
 | `WS` | `/api/ws?board=...[&k=...]` | WebSocket sync; add `&v=2` for the v2 protocol, omit for v1 |
 | `GET` | `/api/file?board=...&id=...` | stored file JSON body, private immutable cache (`max-age=31536000`) |
 | `PUT` | `/api/file?board=...&id=...` | edit only; body `{ mimeType, dataURL, created, ... }` (JSON, <= 2 MB; otherwise `413`) |
@@ -222,7 +229,9 @@ the client falls back to v1. v1 and v2 sockets can be connected to the same room
 ### v1 (compatibility)
 
 Used by old tabs and available for rollback; a v1 `save` treats its elements as a patch (merged
-by version), while v1 sockets receive a whole `scene` after every change.
+by version), while v1 sockets receive a whole `scene` after every change. A `save` with elements
+that lose the merge still returns `saved`, broadcasts the unchanged scene and advances the v1
+`rev`; an invalid save returns `{ type: "error", error: "invalid-patch" }` without writing.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
@@ -240,9 +249,13 @@ by version), while v1 sockets receive a whole `scene` after every change.
 Authoritative TypeScript types are in `shared/protocol.ts`. A `patch` merges per element: an
 incoming element wins if `version > stored.version`, or on an equal version if
 `versionNonce < stored.versionNonce` (the same tie-break as Excalidraw's
-`reconcileElements`). Only winning elements are stored and broadcast, and the room's `seq`
-increases on accepted patches. Clients send only elements whose version changed; deletions are
+`reconcileElements`). Only winning elements are stored and broadcast; `seq` (and `rev`) increases
+only when at least one element wins, and a losing or empty valid patch is acked with the current
+`seq` without a bump or broadcast. Clients send only elements whose version changed; deletions are
 elements with `isDeleted: true`, and the browser batches outgoing patches roughly every 120 ms.
+A valid v2 patch is acknowledged even when no elements win; an invalid patch gets
+`{ type: "error", error: "invalid-patch" }` without an ack or state change. When a v2 patch is
+stored, the room builds the v1 whole-scene echo only if at least one legacy v1 socket is connected.
 
 Client -> room:
 
@@ -285,10 +298,17 @@ Snapshots: after a change the room sets a 30-second alarm; the alarm snapshots i
 changed. A change also snapshots immediately when there is no snapshot yet or the last one is
 more than 5 minutes old. Snapshots contain live (non-deleted) elements, are gzipped, and only the
 50 newest are retained. Restoring a snapshot first snapshots the current state (the returned
-`undoSnapshotId`), then writes each snapshot element with `version = current version + 1` and a
+`undoSnapshotId`), then writes each snapshot element with `version = stored version + 1` and a
 fresh nonce, marks shapes absent from the snapshot as deleted, bumps `seq`/`rev`, and broadcasts
-`restored` followed by a `patch`. Deleted-element tombstones older than 7 days are removed during
-the history alarm.
+`restored` followed by a `patch`. Deleted-element tombstones older than 7 days are compacted
+during the history alarm: their `json` payload is cleared and `at` reset, while `id`, `version`,
+`nonce` and `deleted` stay in `el`. Compacted tombstones are omitted from scenes and snapshots
+but still participate in merge version lookups, so stale replays lose and a restore bumps above
+the last deleted version.
+
+Version lookups for incoming patches query only the ids those patches mention, with `IN`
+statements chunked at 100 bound parameters (both v1 saves and v2 patches), instead of scanning
+the whole `el` table.
 
 Migration from the old room storage: on first load/use, if `kv.migrated` is not set and a legacy
 KV `doc` value exists, the room imports its elements (applying the same winning-version rule),

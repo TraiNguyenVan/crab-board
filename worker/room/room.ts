@@ -30,7 +30,7 @@ import {
   shouldSnapshotNow,
   snapshotElements,
 } from "./history";
-import { mergePatch, normalizeEl } from "./merge";
+import { mergePatch, normalizeEl, validatePatch } from "./merge";
 import { CursorLimiter, makePeer, parseCursor, publicName } from "./presence";
 import { RoomStore } from "./store";
 
@@ -42,7 +42,29 @@ interface SocketAttachment {
 
 type Incoming = { type?: string; [key: string]: unknown };
 
+interface ParsedV1Save {
+  elements: El[];
+  files: Record<string, unknown> | null;
+  appState: Record<string, unknown> | null;
+}
+
 const decoder = new TextDecoder();
+
+function parseV1Save(input: unknown): ParsedV1Save | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const body = input as Record<string, unknown>;
+  const patch = validatePatch(body.elements);
+  if (!patch.ok) return null;
+  const files =
+    body.files && typeof body.files === "object" && !Array.isArray(body.files)
+      ? (body.files as Record<string, unknown>)
+      : null;
+  const appState =
+    body.appState && typeof body.appState === "object" && !Array.isArray(body.appState)
+      ? (body.appState as Record<string, unknown>)
+      : null;
+  return { elements: patch.elements, files, appState };
+}
 
 function decodeHeader(value: string | null): string {
   if (!value) return "";
@@ -177,10 +199,21 @@ export class BoardRoom {
     }
   }
 
-  private broadcastV1(msg: unknown): void {
-    const raw = JSON.stringify(msg);
+  /** Build and broadcast the v1 whole scene only when a legacy socket is attached. */
+  private broadcastV1Scene(): void {
+    const legacy: WebSocket[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.isV2(ws)) continue;
+      if (!this.isV2(ws)) legacy.push(ws);
+    }
+    if (!legacy.length) return;
+    const scene = this.v1Scene();
+    const raw = JSON.stringify({
+      type: "scene",
+      rev: scene.rev,
+      elements: scene.elements,
+      files: scene.files,
+    });
+    for (const ws of legacy) {
       try {
         ws.send(raw);
       } catch {
@@ -263,7 +296,7 @@ export class BoardRoom {
     await this.ready();
     await this.exclusive(async () => {
       const now = Date.now();
-      this.store.deleteTombstonesOlderThan(now - TOMBSTONE_TTL_MS);
+      this.store.compactTombstonesOlderThan(now - TOMBSTONE_TTL_MS);
       if (this.store.getKv("dirty") === "1") {
         const by = this.store.getKv("dirtyBy") || "Guest";
         await this.takeSnapshot(by, now);
@@ -289,21 +322,14 @@ export class BoardRoom {
   }
 
   private async commitV1(
-    input: unknown,
+    input: ParsedV1Save,
     actor: string,
     now: number,
     fromPeerId?: string,
   ): Promise<{ rev: string; winners: El[]; seq: number; changed: boolean }> {
-    const body = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-    const incoming = Array.isArray(body.elements) ? body.elements : [];
-    const files =
-      body.files && typeof body.files === "object" && !Array.isArray(body.files)
-        ? (body.files as Record<string, unknown>)
-        : null;
-    const appState =
-      body.appState && typeof body.appState === "object" && !Array.isArray(body.appState)
-        ? (body.appState as Record<string, unknown>)
-        : null;
+    const incoming = input.elements;
+    const files = input.files;
+    const appState = input.appState;
 
     let winners: El[] = [];
     let seq = 0;
@@ -312,7 +338,7 @@ export class BoardRoom {
     let rev = "";
 
     this.store.transactionSync(() => {
-      const stored = this.store.getStoredVersions();
+      const stored = this.store.getStoredVersionsFor(incoming.map((el) => el.id));
       winners = mergePatch(stored, incoming);
       this.store.writeWinners(winners, now);
 
@@ -342,8 +368,7 @@ export class BoardRoom {
     if (changed) await this.touch(actor, now);
 
     // v1 sockets always get a whole scene on a save (legacy echo behaviour).
-    const scene = this.v1Scene();
-    this.broadcastV1({ type: "scene", rev: scene.rev, elements: scene.elements, files: scene.files });
+    this.broadcastV1Scene();
     if (winners.length > 0) {
       this.broadcastV2({
         type: "patch",
@@ -360,24 +385,31 @@ export class BoardRoom {
       this.send(ws, { type: "error", error: "read-only" } satisfies S2C);
       return;
     }
-    if (!Array.isArray(msg.elements)) return;
-    const incoming = msg.elements as unknown[];
+    const parsed = validatePatch(msg.elements);
+    if (!parsed.ok) {
+      this.send(ws, { type: "error", error: "invalid-patch" } satisfies S2C);
+      return;
+    }
+    const incoming = parsed.elements;
     const now = Date.now();
 
     let winners: El[] = [];
     let seq = 0;
     await this.exclusive(async () => {
       this.store.transactionSync(() => {
-        const stored = this.store.getStoredVersions();
+        const stored = this.store.getStoredVersionsFor(incoming.map((el) => el.id));
         winners = mergePatch(stored, incoming);
-        seq = this.store.nextSeq();
         if (winners.length > 0) {
+          seq = this.store.nextSeq();
           this.store.writeWinners(winners, now);
           this.store.setRev(this.newRev(now, seq));
+        } else {
+          // Losing/empty patches do not advance the room sequence.
+          seq = this.store.getSeq();
         }
       });
 
-      // Always acknowledge a valid patch, including one with no winners.
+      // Always acknowledge a valid patch with the current seq, including no winners.
       this.send(ws, { type: "ack", seq } satisfies S2C);
 
       if (winners.length > 0) {
@@ -387,8 +419,7 @@ export class BoardRoom {
           { type: "patch", seq, from: peer.id, elements: winners } satisfies S2C,
           ws,
         );
-        const scene = this.v1Scene();
-        this.broadcastV1({ type: "scene", rev: scene.rev, elements: scene.elements, files: scene.files });
+        this.broadcastV1Scene();
       }
     });
   }
@@ -419,14 +450,25 @@ export class BoardRoom {
       const currentEls = this.store.getElements();
       const currentById = new Map(currentEls.map((el) => [el.id, el]));
       const targetById = new Map(targetElements.map((el) => [el.id, el]));
+      // Includes compacted deleted rows (json IS NULL): a restored element must
+      // still bump above its last retained version.
+      const storedVersions = this.store.getStoredVersionsFor(
+        targetElements.map((el) => el.id),
+      );
 
       for (const targetEl of targetElements) {
         const current = currentById.get(targetEl.id);
-        const base = current ? current.version : Number(targetEl.version) || 0;
+        const stored = storedVersions.get(targetEl.id);
+        const base = stored ? stored.version : Number(targetEl.version) || 0;
+        const avoid = [
+          Number(targetEl.versionNonce) || 0,
+          current?.versionNonce ?? 0,
+        ];
+        if (stored) avoid.push(stored.versionNonce);
         const next: El = {
           ...targetEl,
           version: base + 1,
-          versionNonce: this.freshNonce(Number(targetEl.versionNonce) || 0, current?.versionNonce ?? 0),
+          versionNonce: this.freshNonce(...avoid),
         };
         this.store.putElement(next, now);
         winners.push(next);
@@ -462,8 +504,7 @@ export class BoardRoom {
       from: "restore",
       elements: winners,
     } satisfies S2C);
-    const scene = this.v1Scene();
-    this.broadcastV1({ type: "scene", rev: scene.rev, elements: scene.elements, files: scene.files });
+    this.broadcastV1Scene();
     return result;
   }
 
@@ -537,10 +578,12 @@ export class BoardRoom {
       try {
         body = await req.json();
       } catch {
-        return json({ error: "bad json" }, 400);
+        return json({ error: "invalid-patch" }, 400);
       }
+      const parsed = parseV1Save(body);
+      if (!parsed) return json({ error: "invalid-patch" }, 400);
       const now = Date.now();
-      const result = await this.exclusive(() => this.commitV1(body, actor.name, now));
+      const result = await this.exclusive(() => this.commitV1(parsed, actor.name, now));
       return json({ rev: result.rev });
     }
 
@@ -674,10 +717,15 @@ export class BoardRoom {
         this.send(ws, { type: "error", error: "read-only" });
         return;
       }
+      const parsed = parseV1Save(msg);
+      if (!parsed) {
+        this.send(ws, { type: "error", error: "invalid-patch" });
+        return;
+      }
       const now = Date.now();
       let rev = "";
       await this.exclusive(async () => {
-        const result = await this.commitV1(msg, peerName, now, peer?.id);
+        const result = await this.commitV1(parsed, peerName, now, peer?.id);
         rev = result.rev;
       });
       this.send(ws, { type: "saved", rev });
