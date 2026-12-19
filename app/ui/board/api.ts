@@ -1,10 +1,10 @@
 /**
  * Data layer for the board overlay: typed fetch helpers and TanStack Query hooks against
  * the existing API (shared/api.ts). Requests carry ?board=<id> and ?k=<key> when the
- * page was opened with a key link, like crab-ui.js did.
+ * page was opened with a key link.
  */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { BoardMetaResponse, BootConfig, ErrorResponse, InviteResponse, Member, MembersResponse, Role } from "../../../shared/api";
+import type { BoardMetaResponse, BootConfig, ErrorResponse, InviteResponse, MeResponse, Member, MembersResponse, Role } from "../../../shared/api";
 import { useToast } from "../Toast";
 
 /** Navigation seam so the gallery (and tests) can intercept redirects. */
@@ -29,10 +29,11 @@ export const apiUrl = (cfg: Pick<BootConfig, "board" | "key">, path: string, ext
   return `${path}?${q}`;
 };
 
-async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+export async function request<T>(url: string, method = "GET", body?: unknown, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
+      ...init,
       method,
       credentials: "same-origin",
       headers: body === undefined ? undefined : { "content-type": "application/json" },
@@ -191,4 +192,18 @@ export function ago(ms: number, now = Date.now()): string {
   const m = Math.round(s / 60);
   if (m < 60) return `${m}m ago`;
   return `${Math.round(m / 60)}h ago`;
+}
+
+/* ------------------------------------------------------------------ /api/me (palette boards) */
+
+export const meKey = ["me"] as const;
+
+/** The signed-in user's boards, for "Go to board" in the palette. Only fetched while `enabled`. */
+export function useMyBoards(enabled: boolean, signedIn: boolean) {
+  return useQuery({
+    queryKey: meKey,
+    enabled: enabled && signedIn,
+    staleTime: 15_000,
+    queryFn: () => request<MeResponse>("/api/me"),
+  });
 }

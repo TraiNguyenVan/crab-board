@@ -4,6 +4,7 @@ import type { ConnStatus, TopRightProps } from "../../types";
 import { PeerAvatars } from "../../board/PeerAvatars";
 import { Avatar } from "../Avatar";
 import { Button } from "../Button";
+import { IconButton } from "../IconButton";
 import { cx, focusRing } from "../cx";
 import { Menu, MenuContent, MenuItem, MenuLink, MenuSeparator, MenuTrigger } from "../Menu";
 import { MorphLabel } from "../MorphLabel";
@@ -58,6 +59,11 @@ export interface TopRightLiveProps extends TopRightProps {
   peers?: Peer[];
   /** This tab's own peer identity, if the room sent one. */
   you?: Peer | null;
+  /** Controlled Share dialog, so the command palette can open it. Uncontrolled when omitted. */
+  shareOpen?: boolean;
+  onShareOpenChange?: (open: boolean) => void;
+  onOpenPalette?: () => void;
+  onOpenHistory?: () => void;
 }
 
 /**
@@ -65,9 +71,11 @@ export interface TopRightLiveProps extends TopRightProps {
  * allowed) and the account menu. Mount inside Excalidraw's renderTopRightUI.
  * Needs QueryClientProvider and ToastProvider above it.
  */
-export function TopRight({ cfg, status, theme, lastSavedAt, peers = [] }: TopRightLiveProps) {
+export function TopRight({ cfg, status, theme, lastSavedAt, peers = [], shareOpen: shareOpenProp, onShareOpenChange, onOpenPalette, onOpenHistory }: TopRightLiveProps) {
   const shareRef = useRef<HTMLButtonElement>(null);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [shareOwn, setShareOwn] = useState(false);
+  const shareOpen = shareOpenProp ?? shareOwn;
+  const setShareOpen = onShareOpenChange ?? setShareOwn;
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const metaQuery = useBoardMeta(cfg);
@@ -87,6 +95,13 @@ export function TopRight({ cfg, status, theme, lastSavedAt, peers = [] }: TopRig
     <ThemeContext.Provider value={theme}>
       <div className={cx(theme === "dark" && "dark", "flex items-center gap-2 font-sans text-sm text-ink")}>
         <PeerAvatars peers={peers} className="mr-0.5 max-narrow:hidden" />
+
+        {onOpenPalette ? (
+          <IconButton icon="search" label="Command palette (Ctrl+K)" onClick={onOpenPalette} data-testid="open-palette" className="max-narrow:size-11" />
+        ) : null}
+        {onOpenHistory ? (
+          <IconButton icon="history" label="Version history" onClick={onOpenHistory} data-testid="open-history" className="max-narrow:size-11" />
+        ) : null}
 
         {canShare ? (
           <Button ref={shareRef} variant="primary" icon="share" aria-label="Share board" onClick={() => setShareOpen(true)} className="max-narrow:w-11 max-narrow:px-0">
@@ -139,6 +154,16 @@ export function TopRight({ cfg, status, theme, lastSavedAt, peers = [] }: TopRig
               <RolePill role={role} />
             </div>
             <MenuSeparator />
+            {onOpenPalette ? (
+              <MenuItem icon="search" onSelect={onOpenPalette}>
+                Command palette
+              </MenuItem>
+            ) : null}
+            {onOpenHistory ? (
+              <MenuItem icon="history" onSelect={onOpenHistory}>
+                Version history
+              </MenuItem>
+            ) : null}
             <MenuLink href="/" icon="boards">
               Boards
             </MenuLink>

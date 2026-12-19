@@ -232,7 +232,9 @@ async function cleanupStaleBoards(preview: PreviewFixture): Promise<void> {
       board &&
       board.role === "owner" &&
       typeof board.name === "string" &&
-      board.name.startsWith("e2e-") &&
+      // A concurrent preview run may still be using a freshly created board.
+      /^e2e-[a-z0-9]{8,10}-[0-9]+-[a-z0-9]{4}$/.test(board.name) &&
+      Number.parseInt(board.name.split("-")[1]!, 36) < Date.now() - 60 * 60_000 &&
       BOARD_NAME_RE.test(board.name)
     ) {
       await deleteBoard(preview, board.name, preview.ownerCookie);

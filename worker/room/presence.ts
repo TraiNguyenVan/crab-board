@@ -5,7 +5,7 @@
  */
 import type { CursorTool, Level, Peer } from "../../shared/protocol";
 
-/** Same palette and hash as app/ui/Avatar.tsx and the old crab-ui.js. */
+/** Same palette and hash as app/ui/Avatar.tsx. */
 export const PEER_PALETTE = [
   "#6965db",
   "#e03131",

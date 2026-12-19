@@ -1,0 +1,14 @@
+/* Boards page: the green "N here" dot pulses, but never under reduced motion. */
+@keyframes live-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(47 158 68 / 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 7px rgb(47 158 68 / 0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot {
+    animation: live-ring 1.6s infinite;
+  }
+}

@@ -13,17 +13,12 @@ export async function renderThumbnailSvg(api: BoardApi): Promise<string | null> 
   const viewBackgroundColor =
     typeof appState.viewBackgroundColor === "string" ? appState.viewBackgroundColor : "#ffffff";
 
-  const svg = await exportToSvg(
-    elements as unknown as Parameters<typeof exportToSvg>[0],
-    {
-      ...appState,
-      exportBackground: true,
-      exportScale: 1,
-      viewBackgroundColor,
-    },
+  const svg = await exportToSvg({
+    elements,
+    appState: { ...appState, exportBackground: true, exportScale: 1, viewBackgroundColor },
     files,
-    { skipInliningFonts: true },
-  );
+    skipInliningFonts: true,
+  });
 
   const size = readSvgSize({
     width: svg.getAttribute("width"),

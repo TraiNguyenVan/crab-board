@@ -1,7 +1,7 @@
 import { useState, type HTMLAttributes } from "react";
 import { cx } from "./cx";
 
-/** Same palette and hash as the old crab-ui.js, so a person keeps their colour. */
+/** Same palette and hash as worker/room/presence.ts, so a person keeps their colour. */
 export const AVATAR_PALETTE = ["#6965db", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599", "#d6336c"];
 
 export const colorFor = (s: string | undefined | null): string => {

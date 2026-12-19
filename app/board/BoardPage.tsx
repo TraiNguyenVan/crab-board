@@ -3,7 +3,8 @@ import { Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { BootConfig } from "../../shared/api";
 import type { Theme } from "../types";
-import { BoardGone, TopRight } from "../ui/board";
+import { BoardGone, TopRight, useCommandKey } from "../ui/board";
+import { BoardExtras } from "./BoardExtras";
 import { ToastProvider } from "../ui/Toast";
 import { useBoardSocket, type BoardApi } from "./useBoardSocket";
 import { CursorLayer } from "./cursors/CursorLayer";
@@ -20,6 +21,12 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
   const [api, setApi] = useState<BoardApi | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const sync = useBoardSocket(cfg, api);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const openPalette = useCallback(() => setPaletteOpen((v) => !v), []);
+  const openHistory = useCallback(() => setHistoryOpen(true), []);
+  useCommandKey(openPalette);
 
   const handleApi = useCallback((next: BoardApi) => {
     setApi(next);
@@ -45,9 +52,13 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
         lastSavedAt={sync.lastSavedAt}
         peers={sync.peers}
         you={sync.you}
+        shareOpen={shareOpen}
+        onShareOpenChange={setShareOpen}
+        onOpenPalette={openPalette}
+        onOpenHistory={openHistory}
       />
     ),
-    [cfg, sync.lastSavedAt, sync.peers, sync.status, sync.you, theme],
+    [cfg, openHistory, openPalette, shareOpen, sync.lastSavedAt, sync.peers, sync.status, sync.you, theme],
   );
 
   const readonly = !!cfg.view || cfg.level === "view" || sync.readonly;
@@ -86,6 +97,17 @@ export function BoardPage({ cfg }: { cfg: BootConfig }) {
           </MainMenu>
         </Excalidraw>
         <CursorLayer cursors={sync.cursors} peers={sync.peers} api={api} />
+        <BoardExtras
+          cfg={cfg}
+          theme={theme}
+          readonly={readonly}
+          paletteOpen={paletteOpen}
+          onPaletteOpenChange={setPaletteOpen}
+          historyOpen={historyOpen}
+          onHistoryOpenChange={setHistoryOpen}
+          onInvite={() => setShareOpen(true)}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        />
       </ToastProvider>
     </div>
   );

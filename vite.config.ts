@@ -123,9 +123,34 @@ const gallery: Plugin = {
   },
 };
 
+// The server-rendered sign-in page (worker/pages/signin.ts) loads its GSAP sketch from a
+// stable URL. The build emits it as /assets/signin.js; in dev that URL maps to the source.
+const SIGNIN_ENTRY = "app/signin/main.ts";
+const signinAsset: Plugin = {
+  name: "crab-signin-asset",
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/assets/signin.js") req.url = `/${SIGNIN_ENTRY}`;
+      next();
+    });
+  },
+};
+
 // One build produces the Worker (worker/index.ts) and the client assets
 // (index.html + public/). Pick the target with CLOUDFLARE_ENV=preview.
 export default defineConfig({
-  plugins: [gallery, react(), tailwindcss(), cloudflare(), excalidrawLocalAssets()],
+  plugins: [gallery, signinAsset, react(), tailwindcss(), cloudflare(), excalidrawLocalAssets()],
   build: { sourcemap: true },
+  environments: {
+    client: {
+      build: {
+        rollupOptions: {
+          input: { index: resolve(projectRoot, "index.html"), signin: resolve(projectRoot, SIGNIN_ENTRY) },
+          output: {
+            entryFileNames: (chunk: { name: string }) => (chunk.name === "signin" ? "assets/signin.js" : "assets/[name]-[hash].js"),
+          },
+        },
+      },
+    },
+  },
 });

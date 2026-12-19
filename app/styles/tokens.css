@@ -61,6 +61,7 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --color-island: #ffffff;
+  --color-page: #ffffff;
   --color-ink: #1b1b1f;
   --color-muted: #5c5c5c;
   --color-line: #ebebeb;
@@ -117,6 +118,7 @@
   color-scheme: dark;
 
   --color-island: #232329;
+  --color-page: #121212;
   --color-ink: #e3e3e8;
   --color-muted: #b8b8b8;
   --color-line: #3d3d3d;
