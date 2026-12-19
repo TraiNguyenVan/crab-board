@@ -304,6 +304,44 @@ describe("SyncEngine edit flow", () => {
     expect(engine.onMessage({ type: "saved", rev: "3" }).status).toBe("saved");
   });
 
+  it("retries a rejected scene on reconnect, stops after rejection, and resets on new edits", () => {
+    const engine = new SyncEngine({ view: false });
+    engine.onOpen();
+    engine.onMessage(initMsg([el("a", 1)]));
+    const first = [el("a", 2)];
+    engine.localChange(first, {});
+    expect(done(engine, first).sent).toHaveLength(1);
+    expect(engine.onMessage({ type: "error", error: "invalid-patch" }).status).toBe("error");
+
+    engine.onClose(1006);
+    engine.onOpen();
+    const retryInit = engine.onMessage(initMsg([el("a", 1)]));
+    expect(retryInit.status).toBe("saving");
+    expect(retryInit.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    const retry = done(engine, []);
+    expect(retry.sent).toHaveLength(1);
+    expect((retry.sent[0] as Extract<V1ClientMsg, { type: "save" }>).elements.map((e) => [e.id, e.version])).toEqual([
+      ["a", 2],
+    ]);
+
+    // Rejected again: reconnect no longer auto-retries until the scene changes.
+    expect(engine.onMessage({ type: "error", error: "invalid-patch" }).status).toBe("error");
+    engine.onClose(1006);
+    engine.onOpen();
+    const noLoop = engine.onMessage(initMsg([el("a", 1)]));
+    expect(noLoop.status).toBe("error");
+    expect(noLoop.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, []).sent).toHaveLength(0);
+
+    // A genuinely new local scene resets the bounded retry allowance.
+    const next = [el("a", 3)];
+    const changed = engine.localChange(next, {});
+    expect(changed.status).toBe("saving");
+    expect(changed.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, next).sent).toHaveLength(1);
+    expect(engine.onMessage({ type: "saved", rev: "4" }).status).toBe("saved");
+  });
+
   it("drops a rejected save from the in-flight queue so a later saved settles the right snapshot", () => {
     const engine = new SyncEngine({ view: false, now: () => 123 });
     engine.onOpen();
@@ -328,7 +366,7 @@ describe("SyncEngine edit flow", () => {
     expect(engine.debugState().inFlight).toEqual([]);
   });
 
-  it("keeps a rejected local scene across reconnect without auto-retrying it", () => {
+  it("keeps a rejected local scene across reconnect without auto-retrying it once the bounded retry is spent", () => {
     const engine = new SyncEngine({ view: false });
     engine.onOpen();
     engine.onMessage(initMsg([el("a", 1)]));
@@ -340,14 +378,29 @@ describe("SyncEngine edit flow", () => {
     engine.onClose(1006);
     expect(engine.getState().status).toBe("offline");
     engine.onOpen();
-    const init = engine.onMessage(initMsg([el("a", 1)]));
-    const apply = init.actions.find((a) => a.type === "apply-scene");
-    expect(apply && apply.type === "apply-scene" ? apply.scene.elements.map((e) => [e.id, e.version]) : []).toEqual([
+    // First reconnect gets one bounded automatic retry and sends it.
+    const firstInit = engine.onMessage(initMsg([el("a", 1)]));
+    const firstApply = firstInit.actions.find((a) => a.type === "apply-scene");
+    expect(firstApply && firstApply.type === "apply-scene" ? firstApply.scene.elements.map((e) => [e.id, e.version]) : []).toEqual([
       ["a", 2],
     ]);
-    expect(init.status).toBe("error");
-    expect(init.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
-    expect(init.actions).toContainEqual({ type: "cancel-save" });
+    expect(firstInit.status).toBe("saving");
+    expect(firstInit.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, []).sent).toHaveLength(1);
+
+    // The retry is rejected too: the budget is spent, so another reconnect
+    // must preserve the scene without entering an automatic rejection loop.
+    engine.onMessage({ type: "error", error: "invalid-patch" });
+    engine.onClose(1006);
+    engine.onOpen();
+    const secondInit = engine.onMessage(initMsg([el("a", 1)]));
+    const secondApply = secondInit.actions.find((a) => a.type === "apply-scene");
+    expect(secondApply && secondApply.type === "apply-scene" ? secondApply.scene.elements.map((e) => [e.id, e.version]) : []).toEqual([
+      ["a", 2],
+    ]);
+    expect(secondInit.status).toBe("error");
+    expect(secondInit.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(secondInit.actions).toContainEqual({ type: "cancel-save" });
     expect(done(engine, []).sent).toHaveLength(0);
   });
 
