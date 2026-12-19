@@ -18,9 +18,49 @@ export interface StoredVersion {
 export const MAX_VERSION = 0x7fffffff;
 export const MAX_VERSION_NONCE = 0x7fffffff;
 export const MAX_ELEMENT_ID_BYTES = 256;
+
+/** Cap on ids echoed back in an invalid-patch error. */
+export const MAX_INVALID_IDS = 20;
+
+export interface PatchLimits {
+  maxElements: number;
+  maxElementBytes: number;
+  maxPatchBytes: number;
+}
+
+/**
+ * v2 patches carry only changed elements and are small enough for clients to
+ * split when rejected, so they stay tightly bounded.
+ */
 export const MAX_PATCH_ELEMENTS = 2000;
 export const MAX_ELEMENT_BYTES = 128 * 1024;
 export const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+export const V2_PATCH_LIMITS: PatchLimits = {
+  maxElements: MAX_PATCH_ELEMENTS,
+  maxElementBytes: MAX_ELEMENT_BYTES,
+  maxPatchBytes: MAX_PATCH_BYTES,
+};
+
+/**
+ * v1 saves resend the whole scene, so legacy boards with thousands of
+ * elements and several MiB of JSON must keep working. The outer raw frame
+ * and the files/appState carried alongside stay bounded separately.
+ */
+export const MAX_V1_PATCH_ELEMENTS = 20_000;
+export const MAX_V1_ELEMENT_BYTES = 512 * 1024;
+export const MAX_V1_PATCH_BYTES = 6 * 1024 * 1024;
+export const V1_PATCH_LIMITS: PatchLimits = {
+  maxElements: MAX_V1_PATCH_ELEMENTS,
+  maxElementBytes: MAX_V1_ELEMENT_BYTES,
+  maxPatchBytes: MAX_V1_PATCH_BYTES,
+};
+export const MAX_V1_FILES = 500;
+export const MAX_V1_FILES_BYTES = 8 * 1024 * 1024;
+export const MAX_V1_APP_STATE_BYTES = 256 * 1024;
+/** Raw v1 save bounds: JSON body over HTTP and WebSocket frames over WS. */
+export const MAX_V1_SAVE_BYTES = 16 * 1024 * 1024;
+/** Raw v2 WebSocket frame bound (the patch itself is already capped at 2 MiB). */
+export const MAX_V2_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 const encoder = new TextEncoder();
 
@@ -54,54 +94,95 @@ export function normalizeEl(raw: unknown): El | null {
   return el;
 }
 
-export type PatchValidation = { ok: true; elements: El[] } | { ok: false; error: "invalid-patch" };
+export type PatchValidation =
+  | { ok: true; elements: El[] }
+  | {
+      ok: false;
+      error: "invalid-patch";
+      /** Ids of individually invalid elements, bounded and de-duplicated. */
+      invalidIds?: string[];
+      /** An aggregate limit was hit; v2 clients should send smaller batches. */
+      split?: boolean;
+    };
+
+function pushInvalidId(ids: string[], seen: Set<string>, id: string | null): void {
+  if (!id || ids.length >= MAX_INVALID_IDS || seen.has(id)) return;
+  seen.add(id);
+  ids.push(id);
+}
 
 /**
- * Strict validation for incoming v1/v2 patches:
- * - at most MAX_PATCH_ELEMENTS elements;
+ * Strict validation for incoming patches:
+ * - at most `limits.maxElements` elements;
  * - each has a non-empty bounded id and safe integer version/versionNonce;
- * - each serialized element is within MAX_ELEMENT_BYTES UTF-8;
- * - the whole serialized elements array is within MAX_PATCH_BYTES UTF-8.
+ * - each serialized element is within `limits.maxElementBytes` UTF-8;
+ * - the serialized elements array, including brackets and commas, is within
+ *   `limits.maxPatchBytes` UTF-8.
+ *
+ * Individual element violations report `invalidIds`; aggregate violations
+ * report `split` so a v2 client can retry in smaller batches. The whole patch
+ * is still rejected either way.
  */
-export function validatePatch(raw: unknown): PatchValidation {
-  if (!Array.isArray(raw) || raw.length > MAX_PATCH_ELEMENTS) {
-    return { ok: false, error: "invalid-patch" };
-  }
+export function validatePatch(raw: unknown, limits: PatchLimits = V2_PATCH_LIMITS): PatchValidation {
+  if (!Array.isArray(raw)) return { ok: false, error: "invalid-patch" };
+  if (raw.length > limits.maxElements) return { ok: false, error: "invalid-patch", split: true };
+
   const elements: El[] = [];
-  let totalBytes = 0;
-  const invalid: PatchValidation = { ok: false, error: "invalid-patch" };
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return invalid;
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.id !== "string" || !obj.id || utf8Bytes(obj.id) > MAX_ELEMENT_ID_BYTES) {
-      return invalid;
-    }
-    if (!validVersion(obj.version, MAX_VERSION)) return invalid;
-    if (!validVersion(obj.versionNonce, MAX_VERSION_NONCE)) return invalid;
-    if (obj.isDeleted !== undefined && typeof obj.isDeleted !== "boolean") return invalid;
-    let serialized: string;
+  const invalidIds: string[] = [];
+  const seenInvalid = new Set<string>();
+  let totalBytes = 2; // serialized array brackets
+  let oversized = false;
+  let hasInvalid = false;
+
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    let serialized: string | undefined;
     try {
       serialized = JSON.stringify(item);
     } catch {
-      return invalid;
+      // Cycles cannot arrive through JSON, but callers of this validator may
+      // still pass them; a failed array element is invalid and sizes as null.
     }
-    if (typeof serialized !== "string") return invalid;
-    const size = utf8Bytes(serialized);
-    if (size > MAX_ELEMENT_BYTES) return invalid;
-    totalBytes += size;
-    if (totalBytes > MAX_PATCH_BYTES) return invalid;
-    const el = normalizeEl(item);
-    if (!el) return invalid;
+    const itemJson = serialized ?? "null";
+    totalBytes += utf8Bytes(itemJson) + (index > 0 ? 1 : 0);
+    if (totalBytes > limits.maxPatchBytes) oversized = true;
+
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      hasInvalid = true;
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    const id =
+      typeof obj.id === "string" && obj.id && utf8Bytes(obj.id) <= MAX_ELEMENT_ID_BYTES ? obj.id : null;
+    let valid =
+      id !== null &&
+      validVersion(obj.version, MAX_VERSION) &&
+      validVersion(obj.versionNonce, MAX_VERSION_NONCE) &&
+      (obj.isDeleted === undefined || typeof obj.isDeleted === "boolean");
+    if (valid) {
+      if (typeof serialized !== "string") {
+        valid = false;
+      } else {
+        const size = utf8Bytes(serialized);
+        if (size > limits.maxElementBytes) {
+          valid = false;
+        }
+      }
+    }
+    const el = valid ? normalizeEl(item) : null;
+    if (!el) {
+      hasInvalid = true;
+      pushInvalidId(invalidIds, seenInvalid, id);
+      continue;
+    }
     elements.push(el);
   }
-  try {
-    const serializedPatch = JSON.stringify(raw);
-    if (typeof serializedPatch !== "string" || utf8Bytes(serializedPatch) > MAX_PATCH_BYTES) {
-      return invalid;
-    }
-  } catch {
-    return invalid;
+
+  const hints = invalidIds.length ? { invalidIds } : {};
+  if (oversized) {
+    return { ok: false, error: "invalid-patch", split: true, ...hints };
   }
+  if (hasInvalid) return { ok: false, error: "invalid-patch", ...hints };
   return { ok: true, elements };
 }
 

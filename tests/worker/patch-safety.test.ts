@@ -1,18 +1,27 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { gzipSnapshot } from "../../worker/room/history";
 import {
   MAX_ELEMENT_BYTES,
   MAX_ELEMENT_ID_BYTES,
+  MAX_INVALID_IDS,
   MAX_PATCH_BYTES,
   MAX_PATCH_ELEMENTS,
+  MAX_V1_APP_STATE_BYTES,
+  MAX_V1_ELEMENT_BYTES,
+  MAX_V1_FILES,
+  MAX_V1_FILES_BYTES,
+  MAX_V1_PATCH_ELEMENTS,
+  MAX_V1_SAVE_BYTES,
+  MAX_V2_MESSAGE_BYTES,
   MAX_VERSION,
   MAX_VERSION_NONCE,
+  V1_PATCH_LIMITS,
   validatePatch,
 } from "../../worker/room/merge";
 import {
   TEST_EDIT_KEY,
   closeAllSockets,
-  createBoard,
   fetchWorker,
   jsonRequest,
   makeBoardName,
@@ -46,12 +55,27 @@ function tooManyElements(): unknown[] {
   return Array.from({ length: MAX_PATCH_ELEMENTS + 1 }, (_, i) => validEl(`many-${i}`));
 }
 
+function v1TooManyElements(): unknown[] {
+  return Array.from({ length: MAX_V1_PATCH_ELEMENTS + 1 }, (_, i) => ({
+    id: `v1-many-${i}`,
+    version: 0,
+    versionNonce: 0,
+  }));
+}
+
 function perElementTooLarge(): Record<string, unknown> {
   // "é" is 2 UTF-8 bytes per JS code unit: JS length is below the byte cap
   // while the encoded payload is above it.
   return {
     ...validEl("too-large"),
     text: "é".repeat(Math.ceil(MAX_ELEMENT_BYTES / 2) + 100),
+  };
+}
+
+function v1PerElementTooLarge(): Record<string, unknown> {
+  return {
+    ...validEl("v1-too-large"),
+    text: "é".repeat(Math.ceil(MAX_V1_ELEMENT_BYTES / 2) + 100),
   };
 }
 
@@ -64,26 +88,35 @@ function overallTooLarge(): unknown[] {
   }));
 }
 
-function invalidPatches(): unknown[] {
+interface InvalidCase {
+  raw: unknown;
+  hints?: { invalidIds?: string[]; split?: boolean };
+}
+
+function invalidPatches(): InvalidCase[] {
   return [
-    null,
-    "not-an-array",
-    {},
-    { elements: "no" },
-    [validEl("neg-version", -1, 1)],
-    [validEl("float-version", 1.5, 1)],
-    [{ id: "string-version", version: "1", versionNonce: 1 }],
-    [validEl("huge-version", MAX_VERSION + 1, 1)],
-    [validEl("neg-nonce", 1, -1)],
-    [validEl("float-nonce", 1, 1.5)],
-    [validEl("huge-nonce", 1, MAX_VERSION_NONCE + 1)],
-    [validEl("bad-deleted", 1, 1)].map((el) => ({ ...el, isDeleted: "yes" })),
-    [validEl("é".repeat(Math.ceil(MAX_ELEMENT_ID_BYTES / 2) + 1))],
-    [{ id: "missing-version", versionNonce: 1 }],
-    [{ id: "missing-nonce", version: 1 }],
-    perElementTooLarge(),
-    tooManyElements(),
-    overallTooLarge(),
+    { raw: null },
+    { raw: "not-an-array" },
+    { raw: {} },
+    { raw: { elements: "no" } },
+    { raw: [null] },
+    { raw: [validEl("neg-version", -1, 1)], hints: { invalidIds: ["neg-version"] } },
+    { raw: [validEl("float-version", 1.5, 1)], hints: { invalidIds: ["float-version"] } },
+    { raw: [{ id: "string-version", version: "1", versionNonce: 1 }], hints: { invalidIds: ["string-version"] } },
+    { raw: [validEl("huge-version", MAX_VERSION + 1, 1)], hints: { invalidIds: ["huge-version"] } },
+    { raw: [validEl("neg-nonce", 1, -1)], hints: { invalidIds: ["neg-nonce"] } },
+    { raw: [validEl("float-nonce", 1, 1.5)], hints: { invalidIds: ["float-nonce"] } },
+    { raw: [validEl("huge-nonce", 1, MAX_VERSION_NONCE + 1)], hints: { invalidIds: ["huge-nonce"] } },
+    {
+      raw: [{ ...validEl("bad-deleted", 1, 1), isDeleted: "yes" }],
+      hints: { invalidIds: ["bad-deleted"] },
+    },
+    { raw: [validEl("é".repeat(Math.ceil(MAX_ELEMENT_ID_BYTES / 2) + 1))] },
+    { raw: [{ id: "missing-version", versionNonce: 1 }], hints: { invalidIds: ["missing-version"] } },
+    { raw: [{ id: "missing-nonce", version: 1 }], hints: { invalidIds: ["missing-nonce"] } },
+    { raw: [perElementTooLarge()], hints: { invalidIds: ["too-large"] } },
+    { raw: tooManyElements(), hints: { split: true } },
+    { raw: overallTooLarge(), hints: { split: true } },
   ];
 }
 
@@ -91,6 +124,10 @@ async function sceneOf(name: string): Promise<AnyMsg> {
   return (await (
     await fetchWorker(`/api/scene?board=${name}&k=${TEST_EDIT_KEY}`)
   ).json()) as AnyMsg;
+}
+
+async function saveV1(name: string, body: unknown): Promise<Response> {
+  return fetchWorker(`/api/save?board=${name}&k=${TEST_EDIT_KEY}`, jsonRequest("POST", body));
 }
 
 describe("patch validation", () => {
@@ -109,14 +146,107 @@ describe("patch validation", () => {
     });
   });
 
-  it("rejects unsafe bounds, count, per-element bytes and overall UTF-8 bytes", () => {
-    for (const raw of invalidPatches()) {
-      expect(validatePatch(raw)).toEqual({ ok: false, error: "invalid-patch" });
+  it("keeps v1 saves on their own larger limits", () => {
+    // 2001 elements are valid for a whole-scene v1 save but not a v2 patch.
+    const many = Array.from({ length: MAX_PATCH_ELEMENTS + 1 }, (_, i) => validEl(`ok-${i}`));
+    expect(validatePatch(many).ok).toBe(false);
+    const v1Result = validatePatch(many, V1_PATCH_LIMITS);
+    expect(v1Result.ok).toBe(true);
+    if (v1Result.ok) expect(v1Result.elements).toHaveLength(MAX_PATCH_ELEMENTS + 1);
+    // A v2-oversized element and total still fit v1.
+    expect(validatePatch([perElementTooLarge()]).ok).toBe(false);
+    expect(validatePatch([perElementTooLarge()], V1_PATCH_LIMITS).ok).toBe(true);
+    expect(validatePatch(overallTooLarge()).ok).toBe(false);
+    expect(validatePatch(overallTooLarge(), V1_PATCH_LIMITS).ok).toBe(true);
+    // v1 has its own per-element bound.
+    expect(validatePatch([v1PerElementTooLarge()], V1_PATCH_LIMITS)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      invalidIds: ["v1-too-large"],
+    });
+    expect(validatePatch(v1TooManyElements(), V1_PATCH_LIMITS)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      split: true,
+    });
+  });
+
+  it("rejects unsafe bounds, count, per-element bytes and overall UTF-8 bytes with hints", () => {
+    for (const { raw, hints } of invalidPatches()) {
+      expect(validatePatch(raw)).toEqual({
+        ok: false,
+        error: "invalid-patch",
+        ...(hints ?? {}),
+      });
     }
-    const elements = [
-      { ...validEl("ok"), text: "é".repeat(100) },
-    ];
+    const elements = [{ ...validEl("ok"), text: "é".repeat(100) }];
     expect(validatePatch(elements)).toEqual({ ok: true, elements });
+  });
+
+  it("bounds, de-duplicates and reports invalidIds for individual element violations", () => {
+    const dup = Array.from({ length: 3 }, () => validEl("same-bad", -1, 1));
+    expect(validatePatch(dup)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      invalidIds: ["same-bad"],
+    });
+    const manyBad = Array.from({ length: MAX_INVALID_IDS + 5 }, (_, i) =>
+      validEl(`bad-${i}`, -1, 1),
+    );
+    const result = validatePatch(manyBad);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.invalidIds).toHaveLength(MAX_INVALID_IDS);
+      expect(result.invalidIds?.[0]).toBe("bad-0");
+    }
+  });
+
+  it("reports aggregate violations as split and can combine both hints", () => {
+    const limits = { maxElements: 5, maxElementBytes: 200, maxPatchBytes: 250 };
+    const big = "x".repeat(90);
+    expect(validatePatch([{ ...validEl("a"), text: big }], limits).ok).toBe(true);
+    expect(validatePatch([{ ...validEl("a"), text: big }, { ...validEl("b"), text: big }], limits)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      split: true,
+    });
+    expect(
+      validatePatch(
+        [
+          { ...validEl("a"), text: big },
+          { ...validEl("b"), text: big },
+          validEl("bad-version", -1, 1),
+        ],
+        limits,
+      ),
+    ).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      split: true,
+      invalidIds: ["bad-version"],
+    });
+    expect(validatePatch(Array.from({ length: 6 }, (_, i) => validEl(`m-${i}`)), limits)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      split: true,
+    });
+
+    const one = [validEl("edge")];
+    const serializedBytes = new TextEncoder().encode(JSON.stringify(one)).length;
+    expect(
+      validatePatch(one, {
+        maxElements: 1,
+        maxElementBytes: serializedBytes,
+        maxPatchBytes: serializedBytes,
+      }),
+    ).toEqual({ ok: true, elements: one });
+    expect(
+      validatePatch(one, {
+        maxElements: 1,
+        maxElementBytes: serializedBytes,
+        maxPatchBytes: serializedBytes - 1,
+      }),
+    ).toEqual({ ok: false, error: "invalid-patch", split: true });
   });
 
   it("returns explicit HTTP v1 invalid-patch errors and leaves the scene untouched", async () => {
@@ -132,25 +262,34 @@ describe("patch validation", () => {
     ).toBe(200);
     const before = await sceneOf(name);
 
-    const badBodies: unknown[] = [
-      null,
-      [],
-      {},
-      { elements: "not-an-array" },
-      { elements: [validEl("bad-version", -1, 1)] },
-      { elements: [{ id: "bad-nonce", version: 1, versionNonce: -1 }] },
-      { elements: tooManyElements() },
-      { elements: [perElementTooLarge()] },
-      { elements: overallTooLarge() },
+    const badBodies: Array<{ body: unknown; invalidIds?: string[] }> = [
+      { body: null },
+      { body: [] },
+      { body: "nope" },
+      { body: { elements: "not-an-array" } },
+      { body: { elements: [validEl("bad-version", -1, 1)] }, invalidIds: ["bad-version"] },
+      { body: { elements: [{ id: "bad-nonce", version: 1, versionNonce: -1 }] }, invalidIds: ["bad-nonce"] },
+      { body: { elements: [v1PerElementTooLarge()] }, invalidIds: ["v1-too-large"] },
+      { body: { elements: v1TooManyElements() } },
+      { body: { files: { f0: { id: "f0", mimeType: "text/plain", dataURL: "x".repeat(MAX_V1_FILES_BYTES) } } } },
+      { body: { appState: { text: "x".repeat(MAX_V1_APP_STATE_BYTES) } } },
     ];
-    for (const body of badBodies) {
-      const res = await fetchWorker(
-        `/api/save?board=${name}&k=${TEST_EDIT_KEY}`,
-        jsonRequest("POST", body),
-      );
+    for (const { body, invalidIds } of badBodies) {
+      const res = await saveV1(name, body);
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "invalid-patch" });
+      expect(await res.json()).toEqual({
+        error: "invalid-patch",
+        ...(invalidIds ? { invalidIds } : {}),
+      });
     }
+
+    const tooManyFiles: Record<string, unknown> = {};
+    for (let i = 0; i <= MAX_V1_FILES; i++) {
+      tooManyFiles[`f${i}`] = { id: `f${i}`, mimeType: "text/plain", dataURL: "data:,", created: i };
+    }
+    const filesCount = await saveV1(name, { files: tooManyFiles });
+    expect(filesCount.status).toBe(400);
+    expect(await filesCount.json()).toEqual({ error: "invalid-patch" });
 
     const malformed = await fetchWorker(`/api/save?board=${name}&k=${TEST_EDIT_KEY}`, {
       method: "POST",
@@ -158,18 +297,23 @@ describe("patch validation", () => {
       body: "{not json",
     });
     expect(malformed.status).toBe(400);
-    expect(await malformed.json()).toEqual({ error: "invalid-patch" });
+    expect(await malformed.json()).toEqual({ error: "bad json" });
+
+    const oversized = await fetchWorker(`/api/save?board=${name}&k=${TEST_EDIT_KEY}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "x".repeat(MAX_V1_SAVE_BYTES + 1),
+    });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toEqual({ error: "save too large" });
 
     expect(await sceneOf(name)).toEqual(before);
   });
 
-  it("sends WS invalid-patch errors for both v1 saves and v2 patches", async () => {
+  it("sends WS invalid-patch errors with hints for v1 saves and v2 patches", async () => {
     const name = makeBoardName("ws-invalid");
     const seeded = { id: "keep", version: 2, versionNonce: 4, type: "rectangle" };
-    await fetchWorker(
-      `/api/save?board=${name}&k=${TEST_EDIT_KEY}`,
-      jsonRequest("POST", { elements: [seeded] }),
-    );
+    await saveV1(name, { elements: [seeded] });
     const before = await sceneOf(name);
 
     const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
@@ -178,13 +322,14 @@ describe("patch validation", () => {
     expect(await v1.next((m) => m.type === "error")).toEqual({
       type: "error",
       error: "invalid-patch",
+      invalidIds: ["bad"],
     });
-    v1.send({ type: "save", elements: tooManyElements() });
+    v1.send({ type: "save", elements: "not-an-array" });
     expect(await v1.next((m) => m.type === "error")).toEqual({
       type: "error",
       error: "invalid-patch",
     });
-    v1.send({ type: "save" });
+    v1.send({ type: "save", elements: v1TooManyElements() });
     expect(await v1.next((m) => m.type === "error")).toEqual({
       type: "error",
       error: "invalid-patch",
@@ -198,6 +343,7 @@ describe("patch validation", () => {
     expect(await v2.next((m) => m.type === "error")).toEqual({
       type: "error",
       error: "invalid-patch",
+      invalidIds: ["bad"],
     });
     v2.send({ type: "patch" });
     expect(await v2.next((m) => m.type === "error")).toEqual({
@@ -208,6 +354,19 @@ describe("patch validation", () => {
     expect(await v2.next((m) => m.type === "error")).toEqual({
       type: "error",
       error: "invalid-patch",
+      split: true,
+    });
+    v2.send({ type: "patch", elements: [perElementTooLarge()] });
+    expect(await v2.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      invalidIds: ["too-large"],
+    });
+    v2.send({ type: "patch", elements: overallTooLarge() });
+    expect(await v2.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      split: true,
     });
     expect(v2.messages.filter((m) => (m as AnyMsg).type === "ack")).toHaveLength(0);
     expect(await sceneOf(name)).toEqual(before);
@@ -216,6 +375,112 @@ describe("patch validation", () => {
     v2.send({ type: "patch", elements: [validEl("good", 1, 1)] });
     expect(await v2.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 2 });
     expect((await sceneOf(name)).elements.map((el: AnyMsg) => el.id)).toEqual(["keep", "good"]);
+  });
+
+  it("defaults missing v1 elements to [] so files/appState-only saves apply", async () => {
+    const name = makeBoardName("missing-elements");
+    const appOnly = await saveV1(name, { appState: { viewBackgroundColor: "#123456" } });
+    expect(appOnly.status).toBe(200);
+    const scene = await sceneOf(name);
+    expect(scene.elements).toEqual([]);
+    expect(scene.appState).toMatchObject({ viewBackgroundColor: "#123456" });
+
+    const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    await v1.next((m) => m.type === "init");
+    v1.send({
+      type: "save",
+      files: { f2: { id: "f2", mimeType: "text/plain", dataURL: "data:text/plain,a", created: 2 } },
+    });
+    expect(await v1.next((m) => m.type === "saved")).toMatchObject({ type: "saved" });
+    const withFile = await sceneOf(name);
+    expect(withFile.files.f2).toMatchObject({ id: "f2", dataURL: "data:text/plain,a" });
+
+    // An empty save is a valid no-op that keeps the current rev.
+    const empty = await saveV1(name, {});
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ rev: withFile.rev });
+  });
+
+  it("preserves large legacy v1 scenes (3000+ elements, >2 MiB) and lets v2 ask to split", async () => {
+    const name = makeBoardName("large-v1");
+    const pad = "x".repeat(800);
+    const elements = Array.from({ length: 3000 }, (_, i) => ({
+      ...validEl(`legacy-${i}`, 1, 1),
+      text: `${i}:${pad}`,
+    }));
+    const encoded = new TextEncoder().encode(JSON.stringify(elements)).length;
+    expect(elements.length).toBeGreaterThanOrEqual(3000);
+    expect(encoded).toBeGreaterThan(2 * 1024 * 1024);
+
+    const saved = await saveV1(name, { elements });
+    expect(saved.status).toBe(200);
+    const scene = await sceneOf(name);
+    expect(scene.elements).toHaveLength(3000);
+
+    const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    const v1Init = await v1.next((m) => m.type === "init");
+    expect(v1Init.elements).toHaveLength(3000);
+    v1.send({ type: "save", elements });
+    expect(await v1.next((m) => m.type === "saved")).toEqual({
+      type: "saved",
+      rev: v1Init.rev,
+    });
+
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    const v2Init = await v2.next((m) => m.type === "init");
+    expect(v2Init.elements).toHaveLength(3000);
+    v2.send({
+      type: "patch",
+      elements: elements.map((el) => ({ ...el, version: 2 })),
+    });
+    expect(await v2.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      split: true,
+    });
+    expect((await sceneOf(name)).elements).toHaveLength(3000);
+  });
+
+  it("guards raw frame size without mislabelling non-patch frames", async () => {
+    const name = makeBoardName("raw-guard");
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    await v2.next((m) => m.type === "init");
+
+    const pad = "x".repeat(MAX_V2_MESSAGE_BYTES + 100);
+    // Oversized non-patch frames on a v2 socket are ignored, not rejected.
+    v2.send({ type: "cursor", x: 1, y: 2, tool: "pointer", sel: [pad] });
+    v2.send({ type: "save", elements: [validEl("ignored", 1, 1)], pad });
+    // A nested type field must not override the top-level cursor frame type.
+    v2.send({ payload: { type: "patch" }, type: "cursor", pad });
+    v2.send({ pad });
+    v2.send({ type: "patch", elements: [validEl("after-oversize", 1, 1)] });
+    expect(await v2.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 1 });
+    expect(v2.messages.filter((m) => (m as AnyMsg).type === "error")).toEqual([]);
+
+    // An oversized v2 patch is rejected with split in receive order.
+    v2.send({ type: "patch", elements: [validEl("too-big", 1, 1)], pad });
+    expect(await v2.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      split: true,
+    });
+    v2.send({ type: "patch", elements: [validEl("still-usable", 1, 1)] });
+    expect(await v2.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 2 });
+
+    const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    await v1.next((m) => m.type === "init");
+    const v1Pad = "y".repeat(MAX_V1_SAVE_BYTES + 100);
+    // Oversized v1 ping is ignored; a normal ping still answers.
+    v1.send({ type: "ping", pad: v1Pad });
+    v1.send({ type: "ping" });
+    expect(await v1.next((m) => m.type === "pong")).toEqual({ type: "pong" });
+    expect(v1.messages.filter((m) => (m as AnyMsg).type === "error")).toEqual([]);
+    // Oversized v1 save is an invalid-patch error.
+    v1.send({ type: "save", elements: [], pad: v1Pad });
+    expect(await v1.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+    });
   });
 });
 
@@ -251,6 +516,106 @@ describe("room patch safety regressions", () => {
     b.send({ type: "patch", elements: [{ id: "e1", version: 3, versionNonce: 1, type: "next" }] });
     expect(await b.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 2 });
     expect(await a.next((m) => m.type === "patch")).toMatchObject({ seq: 2 });
+  });
+
+  it("queues valid then invalid replies in receive order for v1 saves and v2 patches", async () => {
+    const name = makeBoardName("reply-order");
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    await v2.next((m) => m.type === "init");
+    v2.send({ type: "patch", elements: [validEl("first", 1, 1)] });
+    v2.send({ type: "patch", elements: [validEl("bad-v2", -1, 1)] });
+    expect(await v2.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      invalidIds: ["bad-v2"],
+    });
+    const v2Types = v2.messages.map((m) =>
+      (m as AnyMsg).type === "ack"
+        ? `ack:${(m as AnyMsg).seq}`
+        : (m as AnyMsg).type === "error"
+          ? `error:${(m as AnyMsg).error}`
+          : (m as AnyMsg).type,
+    );
+    expect(v2Types).toContain("ack:1");
+    expect(v2Types.indexOf("ack:1")).toBeLessThan(v2Types.indexOf("error:invalid-patch"));
+    expect((await sceneOf(name)).elements.map((el: AnyMsg) => el.id)).toEqual(["first"]);
+
+    const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    await v1.next((m) => m.type === "init");
+    v1.send({ type: "save", elements: [validEl("v1-ok", 1, 1)] });
+    v1.send({ type: "save", elements: [validEl("v1-bad", -1, 1)] });
+    expect(await v1.next((m) => m.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      invalidIds: ["v1-bad"],
+    });
+    const v1Types = v1.messages.map((m) =>
+      (m as AnyMsg).type === "error"
+        ? `error:${(m as AnyMsg).error}`
+        : (m as AnyMsg).type === "saved"
+          ? "saved"
+          : (m as AnyMsg).type,
+    );
+    expect(v1Types.filter((t) => t === "saved")).toHaveLength(1);
+    expect(v1Types.indexOf("saved")).toBeLessThan(v1Types.indexOf("error:invalid-patch"));
+    const scene = await sceneOf(name);
+    expect(scene.elements.map((el: AnyMsg) => el.id)).toEqual(["first", "v1-ok"]);
+  });
+
+  it("does not bump seq or rev for a true v1 no-op but applies file and appState changes", async () => {
+    const name = makeBoardName("v1-noop");
+    const elements = [{ ...validEl("noop-el", 1, 1), type: "rectangle" }];
+    const files = {
+      f1: { id: "f1", mimeType: "text/plain", dataURL: "data:text/plain,hi", created: 1 },
+    };
+    const appState = { zoom: { value: 1 }, viewBackgroundColor: "#ffffff" };
+
+    const first = await saveV1(name, { elements, files, appState });
+    expect(first.status).toBe(200);
+    const rev1 = ((await first.json()) as AnyMsg).rev as string;
+    expect(rev1).toMatch(/^\d{16}$/);
+
+    // A legacy client resending the same whole scene is a no-op.
+    const second = await saveV1(name, {
+      elements: JSON.parse(JSON.stringify(elements)),
+      files: JSON.parse(JSON.stringify(files)),
+      appState: { ...appState },
+    });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ rev: rev1 });
+
+    const v1 = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    await v1.next((m) => m.type === "init");
+    v1.send({ type: "save", elements, files });
+    expect(await v1.next((m) => m.type === "saved")).toEqual({ type: "saved", rev: rev1 });
+
+    const afterNoops = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    expect((await afterNoops.next((m) => m.type === "init")).seq).toBe(1);
+
+    // appState-only change still bumps.
+    const appOnly = await saveV1(name, { appState: { ...appState, viewBackgroundColor: "#101010" } });
+    const rev2 = ((await appOnly.json()) as AnyMsg).rev as string;
+    expect(rev2).not.toBe(rev1);
+
+    // file-only content change still bumps; resending it again is a no-op.
+    const changedFiles = {
+      f1: { ...files.f1, dataURL: "data:text/plain,changed" },
+    };
+    const fileChanged = await saveV1(name, { files: changedFiles });
+    const rev3 = ((await fileChanged.json()) as AnyMsg).rev as string;
+    expect(rev3).not.toBe(rev2);
+    const fileSame = await saveV1(name, { files: changedFiles });
+    expect(await fileSame.json()).toEqual({ rev: rev3 });
+
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    expect((await v2.next((m) => m.type === "init")).seq).toBe(3);
+    const scene = await sceneOf(name);
+    expect(scene).toMatchObject({
+      rev: rev3,
+      elements: [{ id: "noop-el" }],
+      appState: { viewBackgroundColor: "#101010" },
+    });
+    expect(scene.files.f1.dataURL).toBe("data:text/plain,changed");
   });
 
   it("looks up only incoming ids in SQL, chunked at 100, on v1 and v2 paths", async () => {
@@ -306,6 +671,44 @@ describe("room patch safety regressions", () => {
     const scene = await sceneOf(name);
     expect(scene.elements).toHaveLength(205);
     expect(scene.elements.every((el: AnyMsg) => el.version === 2)).toBe(true);
+  });
+
+  it("covers SQL chunk boundaries at 100, 101 and 200 ids", async () => {
+    const name = makeBoardName("chunk-boundaries");
+    const chunkSizes: number[] = [];
+    await runInDurableObject(roomStub(name), async (instance) => {
+      const store = (instance as unknown as { store: StoreSpy }).store;
+      const originalSql = store.sql.bind(store);
+      store.sql = () => {
+        const sql = originalSql();
+        return {
+          exec: (query: string, ...args: unknown[]) => {
+            if (query.includes("FROM el WHERE id IN")) chunkSizes.push(args.length);
+            return sql.exec(query, ...args);
+          },
+        };
+      };
+    });
+
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    await v2.next((m) => m.type === "init");
+
+    const send = async (prefix: string, count: number, seq: number) => {
+      chunkSizes.length = 0;
+      v2.send({
+        type: "patch",
+        elements: Array.from({ length: count }, (_, i) => validEl(`${prefix}-${i}`, 1, 1)),
+      });
+      expect(await v2.next((m) => m.type === "ack")).toEqual({ type: "ack", seq });
+      return [...chunkSizes];
+    };
+
+    expect(await send("b100", 100, 1)).toEqual([100]);
+    expect(await send("b101", 101, 2)).toEqual([100, 1]);
+    expect(await send("b200", 200, 3)).toEqual([100, 100]);
+
+    const scene = await sceneOf(name);
+    expect(scene.elements).toHaveLength(401);
   });
 
   it("does not build a v1 scene for a v2 patch without legacy sockets", async () => {
@@ -431,6 +834,33 @@ describe("room patch safety regressions", () => {
     const finalDead = finalScene.elements.find((el: AnyMsg) => el.id === "old-dead");
     expect(finalDead).toMatchObject({ id: "old-dead", version: 6 });
     expect(finalDead.isDeleted).not.toBe(true);
+  });
+
+  it("restores a snapshot with duplicate element ids only once", async () => {
+    const name = makeBoardName("restore-dups");
+    const first = { id: "dup", version: 1, versionNonce: 5, type: "rectangle", text: "first" };
+    const second = { id: "dup", version: 1, versionNonce: 6, type: "rectangle", text: "second" };
+    const gz = await gzipSnapshot({ elements: [first, second] });
+    const snapshotId = await runInDurableObject(roomStub(name), async (instance) => {
+      const store = (instance as unknown as {
+        store: { insertSnapshot: (at: number, by: string, count: number, gz: Uint8Array) => number };
+      }).store;
+      return store.insertSnapshot(Date.now(), "Tester", 2, gz);
+    });
+
+    const v2 = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
+    await v2.next((m) => m.type === "init");
+    const restore = await fetchWorker(
+      `/api/board/restore?board=${name}&k=${TEST_EDIT_KEY}`,
+      jsonRequest("POST", { snapshotId }),
+    );
+    expect(restore.status).toBe(200);
+    await v2.next((m) => m.type === "restored");
+    const patch = await v2.next((m) => m.type === "patch" && m.from === "restore");
+    expect(patch.elements.map((el: AnyMsg) => el.id)).toEqual(["dup"]);
+    const scene = await sceneOf(name);
+    expect(scene.elements).toHaveLength(1);
+    expect(scene.elements[0]).toMatchObject({ id: "dup", version: 2, text: "first" });
   });
 
   it("keeps legacy scenes with missing version fields readable and importable", async () => {
