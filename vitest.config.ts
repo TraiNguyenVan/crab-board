@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 
@@ -8,6 +9,11 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        serviceBindings: {
+          ASSETS: (req) => new URL(req.url).pathname === "/index.html"
+            ? new Response(readFileSync("index.html", "utf8"))
+            : new Response(null, { status: 404 }),
+        },
         bindings: {
           BOARD_KEY: "test-edit-key",
           VIEW_KEY: "test-view-key",

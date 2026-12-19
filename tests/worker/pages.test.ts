@@ -142,12 +142,9 @@ describe("server-rendered pages", () => {
       user: null,
     });
     expect(html).toContain("<title>Board - dsa</title>");
-    expect(html).toMatch(/href="\/app\.css\?v=[^"]+"/);
-    expect(html).toMatch(/src="\/app\.js\?v=[^"]+"/);
-    expect(html).toContain('href="/crab-ui.css"');
-    expect(html).toContain('src="/crab-ui.js"');
+    expect(html).toContain('src="/app/main.tsx"');
     expect(html).toContain('<div id="root"></div>');
-    expect(html).toContain('<div id="hud">connecting</div>');
+    expect(html).not.toContain('src="/crab-ui.js"');
   });
 
   it("serves the view key shell and the default board when no board is named", async () => {

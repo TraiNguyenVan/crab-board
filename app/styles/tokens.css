@@ -1,0 +1,183 @@
+/*
+ * Design tokens, look A ("Native, alive"): copied from Excalidraw's own tokens so the
+ * overlay UI looks native next to the canvas. Light values live in @theme; `.dark`
+ * overrides the same custom properties, so every utility (bg-island, text-ink, ...)
+ * follows the theme without `dark:` prefixes. Put `.dark` on <html> or on any wrapper.
+ */
+
+@font-face {
+  font-family: "Assistant";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("/Assistant-Regular-PLF2XOGW.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Assistant";
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url("/Assistant-Medium-DZ25RZU3.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Assistant";
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url("/Assistant-SemiBold-CZ5MX6FK.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Assistant";
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/Assistant-Bold-ZDZZ6JHA.woff2") format("woff2");
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* hover / focus-visible can be forced with data-force="hover|focus" (used by the /dev/ui gallery). */
+@custom-variant hover {
+  &:is([data-force~="hover"]) {
+    @slot;
+  }
+  @media (hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+@custom-variant focus-visible {
+  &:is([data-force~="focus"]) {
+    @slot;
+  }
+  &:focus-visible {
+    @slot;
+  }
+}
+
+@theme static {
+  --font-sans: Assistant, system-ui, BlinkMacSystemFont, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-island: #ffffff;
+  --color-ink: #1b1b1f;
+  --color-muted: #5c5c5c;
+  --color-line: #ebebeb;
+  --color-outline: #c5c5d0;
+
+  --color-primary: #6965db;
+  --color-primary-hover: #5753d0;
+  --color-primary-active: #4440bf;
+  --color-on-primary: #ffffff;
+  --color-primary-light: #e3e2fe;
+  /* accent used as text on tinted surfaces (passes AA on surface-high) */
+  --color-accent-ink: #5753d0;
+
+  --color-surface-low: #ececf4;
+  --color-surface-high: #f1f0ff;
+
+  --color-input: #ffffff;
+  --color-input-line: #868e96;
+
+  --color-ok: #2f9e44;
+  --color-warn: #e8590c;
+  --color-bad: #e03131;
+  --color-idle: #868e96;
+
+  /* destructive actions and error text/toasts (AA with on-danger) */
+  --color-danger: #c92a2a;
+  --color-danger-hover: #a61e1e;
+  --color-on-danger: #ffffff;
+
+  --color-backdrop: rgb(18 18 18 / 0.2);
+  --color-toast: #1e1e1e;
+  --color-on-toast: #f5f5f5;
+
+  --color-role-owner: #e0dfff;
+  --color-on-role-owner: #403e6a;
+  --color-role-editor: #d3f9d8;
+  --color-on-role-editor: #1f6f31;
+  --color-role-viewer: #ececf4;
+  --color-on-role-viewer: #5c5c5c;
+
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+
+  --shadow-island: 0 0 0.931px rgb(0 0 0 / 0.17), 0 0 3.127px rgb(0 0 0 / 0.08), 0 7px 14px rgb(0 0 0 / 0.05);
+  --shadow-modal: 0 100px 80px rgb(0 0 0 / 0.07), 0 41.78px 33.42px rgb(0 0 0 / 0.05), 0 22.34px 17.87px rgb(0 0 0 / 0.042),
+    0 12.52px 10.02px rgb(0 0 0 / 0.035), 0 6.65px 5.32px rgb(0 0 0 / 0.028), 0 2.77px 2.21px rgb(0 0 0 / 0.02);
+
+  /* Excalidraw's mobile layout starts at 730px: `max-narrow:` targets it. */
+  --breakpoint-narrow: 730px;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --color-island: #232329;
+  --color-ink: #e3e3e8;
+  --color-muted: #b8b8b8;
+  --color-line: #3d3d3d;
+  --color-outline: #46464f;
+
+  --color-primary: #a8a5ff;
+  --color-primary-hover: #bbb8ff;
+  --color-primary-active: #d0ccff;
+  --color-on-primary: #121212;
+  --color-primary-light: #4f4d6f;
+  --color-accent-ink: #a8a5ff;
+
+  --color-surface-low: hsl(240 8% 15%);
+  --color-surface-high: hsl(245 10% 21%);
+
+  --color-input: #121212;
+  --color-input-line: #6b6b75;
+
+  --color-ok: #51cf66;
+  --color-warn: #ff922b;
+  --color-bad: #ff8787;
+
+  --color-danger: #ff8787;
+  --color-danger-hover: #ffa8a5;
+  --color-on-danger: #121212;
+
+  --color-backdrop: rgb(0 0 0 / 0.45);
+  --color-toast: #e3e3e8;
+  --color-on-toast: #121212;
+
+  --color-role-owner: #403e6a;
+  --color-on-role-owner: #e0dfff;
+  --color-role-editor: #1f3d27;
+  --color-on-role-editor: #8ce99a;
+  --color-role-viewer: hsl(245 10% 21%);
+  --color-on-role-viewer: #b8b8b8;
+
+  --shadow-island: 0 0 0.931px rgb(0 0 0 / 0.7), 0 0 3.127px rgb(0 0 0 / 0.4), 0 7px 14px rgb(0 0 0 / 0.3);
+  --shadow-modal: 0 100px 80px rgb(0 0 0 / 0.3), 0 41.78px 33.42px rgb(0 0 0 / 0.25), 0 22.34px 17.87px rgb(0 0 0 / 0.2),
+    0 12.52px 10.02px rgb(0 0 0 / 0.18), 0 6.65px 5.32px rgb(0 0 0 / 0.15), 0 2.77px 2.21px rgb(0 0 0 / 0.1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+  }
+  :where(body) {
+    background: var(--color-island);
+    color: var(--color-ink);
+  }
+  ::selection {
+    background: var(--color-primary-light);
+    color: var(--color-ink);
+  }
+  :where(button, [role="button"], a, summary):focus-visible,
+  :where(input, select, textarea):focus-visible,
+  :where([tabindex]):focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  :where(input, textarea) {
+    caret-color: var(--color-primary);
+  }
+}
