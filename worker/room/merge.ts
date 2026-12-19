@@ -120,10 +120,17 @@ function pushInvalidId(ids: string[], seen: Set<string>, id: string | null): voi
  *   `limits.maxPatchBytes` UTF-8.
  *
  * Individual element violations report `invalidIds`; aggregate violations
- * report `split` so a v2 client can retry in smaller batches. The whole patch
- * is still rejected either way.
+ * report `split` so a v2 client can retry in smaller batches. The optional
+ * exception is used only for v1 whole-scene saves and may omit an individually
+ * invalid element when the caller proves it is unchanged from stored legacy
+ * payload. Aggregate byte and element-count limits still apply to every raw
+ * element.
  */
-export function validatePatch(raw: unknown, limits: PatchLimits = V2_PATCH_LIMITS): PatchValidation {
+export function validatePatch(
+  raw: unknown,
+  limits: PatchLimits = V2_PATCH_LIMITS,
+  isUnchangedStoredLegacy?: (raw: unknown, serialized: string) => boolean,
+): PatchValidation {
   if (!Array.isArray(raw)) return { ok: false, error: "invalid-patch" };
   if (raw.length > limits.maxElements) return { ok: false, error: "invalid-patch", split: true };
 
@@ -148,6 +155,7 @@ export function validatePatch(raw: unknown, limits: PatchLimits = V2_PATCH_LIMIT
     if (totalBytes > limits.maxPatchBytes) oversized = true;
 
     if (!item || typeof item !== "object" || Array.isArray(item)) {
+      if (typeof serialized === "string" && isUnchangedStoredLegacy?.(item, serialized)) continue;
       hasInvalid = true;
       continue;
     }
@@ -171,6 +179,7 @@ export function validatePatch(raw: unknown, limits: PatchLimits = V2_PATCH_LIMIT
     }
     const el = valid ? normalizeEl(item) : null;
     if (!el) {
+      if (typeof serialized === "string" && isUnchangedStoredLegacy?.(item, serialized)) continue;
       hasInvalid = true;
       pushInvalidId(invalidIds, seenInvalid, id);
       continue;

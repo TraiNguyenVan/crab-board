@@ -47,6 +47,15 @@ function roomStub(name: string) {
   return env.ROOM.get(env.ROOM.idFromName(name));
 }
 
+async function seedStoredLegacyElements(
+  name: string,
+  elements: readonly Record<string, unknown>[],
+): Promise<void> {
+  await runInDurableObject(roomStub(name), async (_instance, state) => {
+    await state.storage.put("doc", { elements, files: {}, appState: {} });
+  });
+}
+
 function validEl(id: string, version = 1, versionNonce = 1): Record<string, unknown> {
   return { id, version, versionNonce, type: "rectangle" };
 }
@@ -164,7 +173,16 @@ describe("patch validation", () => {
       error: "invalid-patch",
       invalidIds: ["v1-too-large"],
     });
-    expect(validatePatch(v1TooManyElements(), V1_PATCH_LIMITS)).toEqual({
+    expect(validatePatch(v1TooManyElements(), V1_PATCH_LIMITS, () => true)).toEqual({
+      ok: false,
+      error: "invalid-patch",
+      split: true,
+    });
+    const overAggregate = {
+      ...validEl("legacy-over-aggregate", MAX_VERSION + 1, 1),
+      text: "x".repeat(V1_PATCH_LIMITS.maxPatchBytes),
+    };
+    expect(validatePatch([overAggregate], V1_PATCH_LIMITS, () => true)).toEqual({
       ok: false,
       error: "invalid-patch",
       split: true,
@@ -307,6 +325,115 @@ describe("patch validation", () => {
     expect(oversized.status).toBe(413);
     expect(await oversized.json()).toEqual({ error: "save too large" });
 
+    expect(await sceneOf(name)).toEqual(before);
+  });
+
+  it("lets v1 HTTP and WebSocket saves resend unchanged invalid legacy elements", async () => {
+    const httpName = makeBoardName("unchanged-legacy-http");
+    const legacyLongId = {
+      id: `legacy-${"x".repeat(MAX_ELEMENT_ID_BYTES)}`,
+      version: 3,
+      versionNonce: 4,
+      type: "rectangle",
+    };
+    const legacyHighVersion = {
+      id: "legacy-high-version",
+      version: MAX_VERSION + 1,
+      versionNonce: 5,
+      type: "ellipse",
+    };
+    const legacyExtras = Array.from({ length: 99 }, (_, i) => ({
+      id: `legacy-extra-${i}`,
+      version: MAX_VERSION + 2,
+      versionNonce: i + 1,
+      type: "rectangle",
+    }));
+    const storedLegacy = [legacyLongId, legacyHighVersion, ...legacyExtras];
+    await seedStoredLegacyElements(httpName, storedLegacy);
+    const initial = await sceneOf(httpName);
+    const reorderedLongId = Object.fromEntries(Object.entries(legacyLongId).reverse());
+    const legacyLookupChunks: number[] = [];
+    await runInDurableObject(roomStub(httpName), (instance) => {
+      const store = (instance as unknown as { store: StoreSpy }).store;
+      const originalSql = store.sql.bind(store);
+      store.sql = () => {
+        const sql = originalSql();
+        return {
+          exec: (query: string, ...args: unknown[]) => {
+            if (query.includes("SELECT id, json FROM el WHERE id IN")) {
+              legacyLookupChunks.push(args.length);
+            }
+            return sql.exec(query, ...args);
+          },
+        };
+      };
+    });
+
+    const httpSave = await saveV1(httpName, {
+      elements: [reorderedLongId, legacyHighVersion, ...legacyExtras, validEl("new-http-element")],
+    });
+    expect(httpSave.status).toBe(200);
+    expect(legacyLookupChunks).toEqual([100, 1]);
+    const httpScene = await sceneOf(httpName);
+    expect(httpScene.elements).toHaveLength(initial.elements.length + 1);
+    expect(httpScene.elements).toContainEqual(legacyLongId);
+    expect(httpScene.elements).toContainEqual(legacyHighVersion);
+    expect(httpScene.elements.map((el: AnyMsg) => el.id)).toContain("new-http-element");
+
+    const wsName = makeBoardName("unchanged-legacy-ws");
+    const wsLegacy = {
+      id: "legacy-ws-version",
+      version: MAX_VERSION + 10,
+      versionNonce: 7,
+      type: "diamond",
+    };
+    await seedStoredLegacyElements(wsName, [wsLegacy]);
+    const ws = await openSocket<AnyMsg>(`/api/ws?board=${wsName}&k=${TEST_EDIT_KEY}`);
+    await ws.next((message) => message.type === "init");
+    ws.send({ type: "save", elements: [wsLegacy, validEl("new-ws-element")] });
+    expect(await ws.next((message) => message.type === "saved")).toMatchObject({ type: "saved" });
+    const wsScene = await sceneOf(wsName);
+    expect(wsScene.elements).toContainEqual(wsLegacy);
+    expect(wsScene.elements.map((el: AnyMsg) => el.id)).toContain("new-ws-element");
+  });
+
+  it("still rejects new or changed invalid elements in v1 whole-scene saves", async () => {
+    const name = makeBoardName("bad-legacy");
+    const storedLegacy = {
+      id: "legacy-high-version",
+      version: MAX_VERSION + 1,
+      versionNonce: 5,
+      type: "ellipse",
+    };
+    await seedStoredLegacyElements(name, [storedLegacy]);
+    const before = await sceneOf(name);
+
+    const changed = await saveV1(name, {
+      elements: [{ ...storedLegacy, type: "rectangle" }, validEl("otherwise-valid")],
+    });
+    expect(changed.status).toBe(400);
+    expect(await changed.json()).toEqual({
+      error: "invalid-patch",
+      invalidIds: [storedLegacy.id],
+    });
+
+    const added = await saveV1(name, {
+      elements: [storedLegacy, validEl("new-over-limit", MAX_VERSION + 1, 1)],
+    });
+    expect(added.status).toBe(400);
+    expect(await added.json()).toEqual({
+      error: "invalid-patch",
+      invalidIds: ["new-over-limit"],
+    });
+
+    const ws = await openSocket<AnyMsg>(`/api/ws?board=${name}&k=${TEST_EDIT_KEY}`);
+    await ws.next((message) => message.type === "init");
+    ws.send({ type: "save", elements: [{ ...storedLegacy, type: "rectangle" }] });
+    expect(await ws.next((message) => message.type === "error")).toEqual({
+      type: "error",
+      error: "invalid-patch",
+      invalidIds: [storedLegacy.id],
+    });
     expect(await sceneOf(name)).toEqual(before);
   });
 

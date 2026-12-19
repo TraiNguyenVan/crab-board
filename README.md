@@ -79,6 +79,11 @@ Other safeguards:
   at most 20000 elements, each at most 512 KiB and the summed elements at most 6 MiB; `files` at
   most 500 entries and 8 MiB serialized, and `appState` at most 256 KiB serialized. A v1 save
   with no `elements` field defaults it to `[]`, so files/appState-only saves still apply.
+- A v1 save may resend an individually invalid legacy element only when its full JSON value matches
+  the stored payload; that record is omitted from the merge so unrelated valid edits can proceed.
+  New or changed invalid elements remain rejected. The room looks up only invalid element IDs from
+  the bounded save, using chunks of at most 100; element-count, aggregate-byte and raw request/frame
+  limits still apply to the complete save.
 - Raw size guards run before parsing: v1 `/api/save` bodies and v1 WebSocket frames are capped
   at 16 MiB (`413 { "error": "save too large" }` over HTTP; `invalid-patch` over WebSocket), and
   v2 WebSocket frames at 4 MiB. An oversized frame only gets an `invalid-patch` reply when it is

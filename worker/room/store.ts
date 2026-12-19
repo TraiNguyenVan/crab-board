@@ -310,6 +310,32 @@ export class RoomStore {
     return map;
   }
 
+  /**
+   * Raw JSON for stored element payloads named by the caller, queried in the
+   * same bounded chunks as version metadata. Compacted tombstones have no
+   * payload and therefore cannot prove that an incoming legacy record is
+   * unchanged.
+   */
+  getStoredElementJsonFor(ids: readonly string[]): Map<string, string> {
+    const unique = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+    const map = new Map<string, string>();
+    for (let i = 0; i < unique.length; i += RoomStore.VERSION_LOOKUP_CHUNK) {
+      const chunk = unique.slice(i, i + RoomStore.VERSION_LOOKUP_CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this
+        .sql()
+        .exec<{ id: string; json: string | null }>(
+          `SELECT id, json FROM el WHERE id IN (${placeholders}) AND json IS NOT NULL`,
+          ...chunk,
+        )
+        .toArray();
+      for (const row of rows) {
+        if (typeof row.json === "string") map.set(rowText(row.id), row.json);
+      }
+    }
+    return map;
+  }
+
   putElement(el: El, at: number): void {
     const normalized = normalizeEl(el);
     if (!normalized) return;

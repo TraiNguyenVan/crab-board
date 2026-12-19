@@ -239,12 +239,15 @@ function invalidPatchError(hints: InvalidHints, allowSplit: boolean): Record<str
  * Parse a v1 whole-scene save with v1-sized bounds. Missing `elements` means
  * `[]` so legacy saves that only carry files or appState still apply.
  */
-function parseV1Save(input: unknown): V1SaveParse {
+function parseV1Save(
+  input: unknown,
+  isUnchangedStoredLegacy?: (raw: unknown, serialized: string) => boolean,
+): V1SaveParse {
   if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, hints: {} };
   const body = input as Record<string, unknown>;
   let elements: El[] = [];
   if (body.elements !== undefined) {
-    const patch = validatePatch(body.elements, V1_PATCH_LIMITS);
+    const patch = validatePatch(body.elements, V1_PATCH_LIMITS, isUnchangedStoredLegacy);
     if (!patch.ok) {
       return {
         ok: false,
@@ -288,6 +291,35 @@ function parseV1Save(input: unknown): V1SaveParse {
   }
 
   return { ok: true, save: { elements, files, appState } };
+}
+
+/**
+ * Compare parsed JSON without recursion. Network and stored payload sizes are
+ * bounded, but deeply nested legacy fields should not exhaust the call stack.
+ */
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  const pending: Array<[unknown, unknown]> = [[left, right]];
+  while (pending.length) {
+    const [a, b] = pending.pop()!;
+    if (Object.is(a, b)) continue;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) {
+      const rightArray = b as unknown[];
+      if (a.length !== rightArray.length) return false;
+      for (let i = 0; i < a.length; i += 1) pending.push([a[i], rightArray[i]]);
+      continue;
+    }
+    const leftObject = a as Record<string, unknown>;
+    const rightObject = b as Record<string, unknown>;
+    const keys = Object.keys(leftObject);
+    if (keys.length !== Object.keys(rightObject).length) return false;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(rightObject, key)) return false;
+      pending.push([leftObject[key], rightObject[key]]);
+    }
+  }
+  return true;
 }
 
 function decodeHeader(value: string | null): string {
@@ -543,6 +575,38 @@ export class BoardRoom {
       if (!avoid.includes(n)) return n;
     }
     return (Math.abs(avoid[0] || 0) + 1) % 0x7fffffff;
+  }
+
+  /**
+   * Retry a strictly rejected v1 save only when a bad element can be proven
+   * identical to a stored payload. Call inside `exclusive` so the lookup and
+   * subsequent write observe one serialized room state.
+   */
+  private parseV1SaveWithStoredLegacy(input: unknown): V1SaveParse {
+    const invalidIds: string[] = [];
+    const strict = parseV1Save(input, (raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+      const id = (raw as Record<string, unknown>).id;
+      if (typeof id === "string" && id) invalidIds.push(id);
+      return false;
+    });
+    if (strict.ok || strict.hints.split) return strict;
+
+    const stored = this.store.getStoredElementJsonFor(invalidIds);
+    if (!stored.size) return strict;
+    return parseV1Save(input, (raw, serialized) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+      const id = (raw as Record<string, unknown>).id;
+      if (typeof id !== "string") return false;
+      const storedJson = stored.get(id);
+      if (storedJson === undefined) return false;
+      if (storedJson === serialized) return true;
+      try {
+        return sameJsonValue(raw, JSON.parse(storedJson) as unknown);
+      } catch {
+        return false;
+      }
+    });
   }
 
   private async commitV1(
@@ -819,19 +883,23 @@ export class BoardRoom {
       } catch {
         return json({ error: "bad json" }, 400);
       }
-      const parsed = parseV1Save(body);
-      if (!parsed.ok) {
+      const now = Date.now();
+      const outcome = await this.exclusive(async () => {
+        const parsed = this.parseV1SaveWithStoredLegacy(body);
+        if (!parsed.ok) return { ok: false, parsed } as const;
+        const result = await this.commitV1(parsed.save, actor.name, now);
+        return { ok: true, result } as const;
+      });
+      if (!outcome.ok) {
         return json(
           {
             error: "invalid-patch",
-            ...(parsed.hints.invalidIds ? { invalidIds: parsed.hints.invalidIds } : {}),
+            ...(outcome.parsed.hints.invalidIds ? { invalidIds: outcome.parsed.hints.invalidIds } : {}),
           },
           400,
         );
       }
-      const now = Date.now();
-      const result = await this.exclusive(() => this.commitV1(parsed.save, actor.name, now));
-      return json({ rev: result.rev });
+      return json({ rev: outcome.result.rev });
     }
 
     if (path === "/api/file") {
@@ -985,7 +1053,7 @@ export class BoardRoom {
           this.send(ws, { type: "error", error: "read-only" });
           return;
         }
-        const parsed = parseV1Save(msg);
+        const parsed = this.parseV1SaveWithStoredLegacy(msg);
         if (!parsed.ok) {
           this.send(ws, invalidPatchError(parsed.hints, false));
           return;
