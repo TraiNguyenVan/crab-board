@@ -118,3 +118,16 @@ export function incomingWins(stored: Pick<El, "version" | "versionNonce"> | unde
   if (incoming.version !== stored.version) return incoming.version > stored.version;
   return incoming.versionNonce < stored.versionNonce;
 }
+
+/** Match Excalidraw's fractional stacking order, retaining legacy unindexed slots. */
+export function sceneOrder(elements: El[]): El[] {
+  const indexed = (el: El): el is El & { index: string } => typeof el.index === "string" && !!el.index;
+  const ordered = elements.filter(indexed);
+  if (ordered.length < 2) return elements;
+  ordered.sort((a, b) => {
+    if (a.index !== b.index) return a.index < b.index ? -1 : 1;
+    return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+  });
+  let i = 0;
+  return elements.map(el => indexed(el) ? ordered[i++]! : el);
+}

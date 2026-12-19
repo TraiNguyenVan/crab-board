@@ -11,11 +11,23 @@ export async function forwardToRoom(c: Context<AppEnv>): Promise<Response> {
   const url = new URL(c.req.url);
   if (url.pathname === "/api/save" && acc.level === "view") return json({ error: "read-only" }, 403);
 
-  const id = c.env.ROOM.idFromName(acc.board || "board");
+  const board = acc.board || "board";
+  const id = c.env.ROOM.idFromName(board);
   const stub = c.env.ROOM.get(id);
   const fwd = new Request(url.toString(), c.req.raw);
   fwd.headers.set("x-board-level", acc.level);
-  if (acc.user) fwd.headers.set("x-user-email", acc.user.email);
+  fwd.headers.set("x-board-name", encodeURIComponent(board));
+  if (acc.user) {
+    fwd.headers.set("x-user-email", acc.user.email);
+    fwd.headers.set("x-user-name", encodeURIComponent(String(acc.user.name || "")));
+    fwd.headers.set("x-user-picture", encodeURIComponent(String(acc.user.picture || "")));
+    fwd.headers.set("x-user-guest", "0");
+  } else {
+    fwd.headers.delete("x-user-email");
+    fwd.headers.delete("x-user-name");
+    fwd.headers.delete("x-user-picture");
+    fwd.headers.set("x-user-guest", "1");
+  }
   return stub.fetch(fwd);
 }
 

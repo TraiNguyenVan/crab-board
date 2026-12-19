@@ -16,6 +16,11 @@ declare global {
   }
 }
 
+// Local dummy suite: runs by default (no BASE_URL) against vite dev with the
+// test-only keys above. Preview specs (tests/e2e/preview-*.spec.ts) are only
+// selected when BASE_URL points at the preview Worker.
+test.skip(!!(process.env.BASE_URL || "").trim(), "local dummy board tests only run without BASE_URL");
+
 function uniqueBoard(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now().toString(36)}-${rand}`.toLowerCase();

@@ -1,0 +1,76 @@
+{
+  "tieDifferentNonce": {
+    "description": "Same version: lower versionNonce wins; a higher nonce loses.",
+    "stored": {
+      "a": { "version": 2, "versionNonce": 50 },
+      "b": { "version": 2, "versionNonce": 70 }
+    },
+    "incoming": [
+      { "id": "a", "version": 2, "versionNonce": 20, "from": "incoming" },
+      { "id": "b", "version": 2, "versionNonce": 80, "from": "incoming" }
+    ],
+    "expectedWinners": [
+      { "id": "a", "version": 2, "versionNonce": 20, "from": "incoming" }
+    ]
+  },
+  "deleteRacingEdit": {
+    "description": "A newer delete tombstone beats an older live edit, and a newer live edit beats an older tombstone.",
+    "stored": {
+      "gone": { "version": 3, "versionNonce": 10 },
+      "back": { "version": 4, "versionNonce": 5, "isDeleted": true }
+    },
+    "incoming": [
+      { "id": "gone", "version": 3, "versionNonce": 5, "isDeleted": true },
+      { "id": "back", "version": 5, "versionNonce": 99, "isDeleted": false }
+    ],
+    "expectedWinners": [
+      { "id": "gone", "version": 3, "versionNonce": 5, "isDeleted": true },
+      { "id": "back", "version": 5, "versionNonce": 99, "isDeleted": false }
+    ]
+  },
+  "boundArrowPlusContainer": {
+    "description": "An arrow and the container it binds to move together as separate element winners.",
+    "stored": {
+      "arrow": { "version": 1, "versionNonce": 10 },
+      "box": { "version": 1, "versionNonce": 10 }
+    },
+    "incoming": [
+      { "id": "arrow", "version": 2, "versionNonce": 30, "points": [[0, 0], [10, 10]] },
+      { "id": "box", "version": 2, "versionNonce": 20, "x": 50, "y": 60 }
+    ],
+    "expectedWinners": [
+      { "id": "arrow", "version": 2, "versionNonce": 30, "points": [[0, 0], [10, 10]] },
+      { "id": "box", "version": 2, "versionNonce": 20, "x": 50, "y": 60 }
+    ]
+  },
+  "groupMovedByTwoPeople": {
+    "description": "Two people moving a group merge per shape; each shape keeps the lower nonce on a version tie.",
+    "stored": {
+      "g1": { "version": 1, "versionNonce": 10 },
+      "g2": { "version": 1, "versionNonce": 10 }
+    },
+    "incoming": [
+      { "id": "g1", "version": 2, "versionNonce": 20, "groupIds": ["group-1"], "x": 100 },
+      { "id": "g2", "version": 2, "versionNonce": 25, "groupIds": ["group-1"], "x": 100 }
+    ],
+    "expectedWinners": [
+      { "id": "g1", "version": 2, "versionNonce": 20, "groupIds": ["group-1"], "x": 100 },
+      { "id": "g2", "version": 2, "versionNonce": 25, "groupIds": ["group-1"], "x": 100 }
+    ]
+  },
+  "textInsideContainer": {
+    "description": "Container text and its container can win independently while preserving their extra fields.",
+    "stored": {
+      "text": { "version": 1, "versionNonce": 10 },
+      "container": { "version": 1, "versionNonce": 10 }
+    },
+    "incoming": [
+      { "id": "text", "version": 2, "versionNonce": 40, "text": "Hello", "containerId": "container" },
+      { "id": "container", "version": 2, "versionNonce": 20, "type": "rectangle" }
+    ],
+    "expectedWinners": [
+      { "id": "text", "version": 2, "versionNonce": 40, "text": "Hello", "containerId": "container" },
+      { "id": "container", "version": 2, "versionNonce": 20, "type": "rectangle" }
+    ]
+  }
+}

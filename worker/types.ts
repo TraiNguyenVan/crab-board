@@ -15,6 +15,9 @@ export interface BoardRecord {
   members: Record<string, string>;
   createdAt: number;
   updatedAt: number;
+  /** Added in stage 3 (activity); absent until the room reports a change. */
+  lastEditedBy?: string;
+  lastEditedAt?: number;
 }
 
 export interface UserRecord {
