@@ -180,7 +180,10 @@ test.describe("version history", () => {
     await expect.poll(() => rectangles(page), { timeout: 15_000 }).toBe(expected);
 
     // Undo uses the undoSnapshotId from the server and brings the second rectangle back.
-    await page.getByRole("button", { name: "Undo" }).click();
+    // Scope to the restore toast: the canvas has its own "Undo" button, which would make
+    // an unscoped role lookup fail Playwright's strict mode.
+    const restoreToast = page.locator("[data-toast-viewport]").getByRole("status").filter({ hasText: "Restored the version" });
+    await restoreToast.getByRole("button", { name: "Undo" }).click();
     await expect.poll(() => rectangles(page), { timeout: 15_000 }).toBe(2);
 
     // A viewer can preview but never restore.
