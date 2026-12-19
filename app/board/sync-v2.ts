@@ -13,6 +13,9 @@ import { sceneOrder } from "../../shared/protocol";
  *    with the same `incomingWins` rule the room uses);
  *  - the server acks every valid patch, even when no element won the merge, so
  *    an `ack` always settles the oldest in-flight batch;
+ *  - a rejected patch (`error: "invalid-patch"`) settles the oldest in-flight
+ *    batch without acking it: rejected element versions stay pending locally
+ *    but are never retried automatically until the user changes them;
  *  - incoming `patch` frames only contain winners; stale local pending copies
  *    lose to them, newer local copies stay pending;
  *  - viewers (`view`/`level: "view"`) never send patches, cursors or files;
@@ -218,6 +221,8 @@ export class V2Engine {
   private readonly pending = new Map<string, El>();
   /** Batches of patches sent on this connection, oldest first. */
   private inFlight: InFlightEntry[][] = [];
+  /** `id:version:versionNonce` keys of rejected pending elements (no auto retry). */
+  private readonly rejected = new Set<string>();
 
   /** Latest files map handed to Excalidraw's onChange. */
   private localFiles: Files = {};
@@ -280,6 +285,37 @@ export class V2Engine {
     return this.pending.size > 0;
   }
 
+  private versionKey(id: string, ver: Version): string {
+    return `${id}:${ver.version}:${ver.versionNonce}`;
+  }
+
+  private elementKey(el: El): string {
+    return this.versionKey(el.id, versionOf(el));
+  }
+
+  /** Drop rejected markers whose pending element was saved, superseded or removed. */
+  private pruneRejected(): void {
+    const live = new Set<string>();
+    for (const el of this.pending.values()) live.add(this.elementKey(el));
+    for (const key of this.rejected) {
+      if (!live.has(key)) this.rejected.delete(key);
+    }
+  }
+
+  private hasSendablePending(): boolean {
+    for (const el of this.pending.values()) {
+      if (!this.rejected.has(this.elementKey(el))) return true;
+    }
+    return false;
+  }
+
+  private hasRejectedPending(): boolean {
+    for (const el of this.pending.values()) {
+      if (this.rejected.has(this.elementKey(el))) return true;
+    }
+    return false;
+  }
+
   private idleStatus(): ConnStatus {
     if (this.readonlyState) return "readonly";
     if (!this.connected) return "offline";
@@ -296,6 +332,7 @@ export class V2Engine {
     this.inFlight = [];
     if (this.readonlyState) this.status = "readonly";
     else if (!this.initialized) this.status = "connecting";
+    else if (this.hasRejectedPending() && !this.hasSendablePending()) this.status = "error";
     else if (this.hasPending()) this.status = "saving";
     else this.status = "live";
     return this.result([{ type: "cancel-patch" }]);
@@ -351,6 +388,7 @@ export class V2Engine {
       this.pending.set(el.id, el);
       changed = true;
     }
+    if (changed) this.pruneRejected();
 
     const actions: V2Action[] = [];
     const uploads = this.collectUploads(elements);
@@ -368,6 +406,9 @@ export class V2Engine {
         actions.push({ type: "cancel-patch" });
       } else if (this.readonlyState) {
         this.status = "readonly";
+        actions.push({ type: "cancel-patch" });
+      } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+        this.status = "error";
         actions.push({ type: "cancel-patch" });
       } else {
         this.status = "saving";
@@ -403,11 +444,17 @@ export class V2Engine {
     for (const [id, el] of this.pending) {
       const ver = versionOf(el);
       const key = `${id}:${ver.version}:${ver.versionNonce}`;
+      // Never resend a version the server already rejected; a newer local
+      // edit gets a new key and is sent normally.
+      if (this.rejected.has(key)) continue;
       if (inFlightKeys.has(key)) continue;
       toSend.push(el);
       entries.push({ id, ...ver });
     }
-    if (!toSend.length) return this.result(actions);
+    if (!toSend.length) {
+      if (this.hasRejectedPending()) this.status = "error";
+      return this.result(actions);
+    }
 
     let sent = false;
     try {
@@ -545,11 +592,13 @@ export class V2Engine {
 
     if (this.readonlyState) {
       this.pending.clear();
+      this.rejected.clear();
     } else {
       for (const [id, el] of [...this.pending.entries()]) {
         const serverEl = serverById.get(id);
         if (serverEl && !incomingWins(serverEl, el)) this.pending.delete(id);
       }
+      this.pruneRejected();
     }
 
     const pendingWinners = this.readonlyState ? [] : [...this.pending.values()];
@@ -572,6 +621,9 @@ export class V2Engine {
 
     if (this.readonlyState) {
       this.status = "readonly";
+      actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      this.status = "error";
       actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
@@ -600,6 +652,7 @@ export class V2Engine {
       }
       this.recordServerVersion(el.id, ver);
     }
+    this.pruneRejected();
 
     if (elements.length) actions.push({ type: "apply-patch", elements });
 
@@ -612,6 +665,10 @@ export class V2Engine {
     if (this.readonlyState) {
       this.status = "readonly";
       if (this.hasPending()) actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      // Do not resend rejected elements just because a remote patch arrived.
+      this.status = "error";
+      actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
       if (this.connected && this.synced) actions.push({ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS });
@@ -639,10 +696,16 @@ export class V2Engine {
         this.recordServerVersion(entry.id, entry);
       }
     }
+    this.pruneRejected();
     this.lastSavedAt = this.now();
 
     if (this.readonlyState) {
       this.status = "readonly";
+      actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      // Something is still unsaved: never show "Saved" while a rejected
+      // local edit remains pending.
+      this.status = "error";
       actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
@@ -660,6 +723,26 @@ export class V2Engine {
       this.status = "readonly";
       this.inFlight = [];
       this.pending.clear();
+      this.rejected.clear();
+      return this.result([{ type: "cancel-patch" }]);
+    }
+    if (error === "invalid-patch") {
+      // The server rejected the oldest in-flight batch (oversized/invalid).
+      // Remove it from the ack queue so the next ack settles the right batch,
+      // but keep its elements pending locally so no edit is lost.
+      const batch = this.inFlight.shift();
+      if (batch) {
+        for (const entry of batch) {
+          this.rejected.add(this.versionKey(entry.id, entry));
+        }
+      }
+      this.pruneRejected();
+      this.status = "error";
+      // If the user already changed an element again while the rejected batch
+      // was in flight, keep that newer edit flowing; otherwise stop the timer.
+      if (this.connected && this.synced && this.hasSendablePending()) {
+        return this.result([{ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS }]);
+      }
       return this.result([{ type: "cancel-patch" }]);
     }
     this.status = "error";

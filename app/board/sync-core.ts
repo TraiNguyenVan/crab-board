@@ -120,6 +120,8 @@ export class SyncEngine {
   /** Signature of what the local canvas currently shows. */
   private localSig = "";
   private inFlight: string[] = [];
+  /** True while the current unsynced local scene was rejected by the server. */
+  private pendingRejected = false;
 
   private localAll: El[] = [];
   private localFiles: Files = {};
@@ -165,8 +167,12 @@ export class SyncEngine {
     return this.localSig !== this.serverSig;
   }
 
+  private isRejectedPending(): boolean {
+    return this.pendingRejected && this.hasUnsynced();
+  }
+
   private needsSend(): boolean {
-    return this.hasUnsynced() && !this.inFlight.includes(this.localSig);
+    return this.hasUnsynced() && !this.isRejectedPending() && !this.inFlight.includes(this.localSig);
   }
 
   private scheduleIfNeeded(actions: SyncAction[]): void {
@@ -224,6 +230,8 @@ export class SyncEngine {
     this.localAll = nextAll;
     this.localFiles = copyFiles(files);
     this.localSig = nextSig;
+    // A new local snapshot is worth sending even if an older one was rejected.
+    this.pendingRejected = false;
     const actions: SyncAction[] = [];
 
     if (!this.hasUnsynced()) {
@@ -240,6 +248,9 @@ export class SyncEngine {
       actions.push({ type: "cancel-save" });
     } else if (!this.initialized) {
       // Wait for init so we can merge with whatever the server has.
+      actions.push({ type: "cancel-save" });
+    } else if (this.isRejectedPending()) {
+      this.status = "error";
       actions.push({ type: "cancel-save" });
     } else {
       this.status = "saving";
@@ -258,6 +269,10 @@ export class SyncEngine {
     if (!this.connected || !this.initialized || this.readonlyState) return this.result(actions);
     if (!this.hasUnsynced()) {
       if (this.status === "saving") this.status = "live";
+      return this.result(actions);
+    }
+    if (this.isRejectedPending()) {
+      this.status = "error";
       return this.result(actions);
     }
     if (this.inFlight.includes(this.localSig)) return this.result(actions);
@@ -316,6 +331,7 @@ export class SyncEngine {
       this.localAll = incoming;
       this.localFiles = files;
       this.localSig = incomingSig;
+      this.pendingRejected = false;
       this.status = "readonly";
       actions.push(
         {
@@ -335,18 +351,26 @@ export class SyncEngine {
       if (mergedSig !== incomingSig) {
         this.localAll = merged;
         this.localSig = mergedSig;
-        this.status = "saving";
         actions.push({
           type: "apply-scene",
           scene: { elements: merged, files: mergedFiles, sig: mergedSig, initial: true, appState, fitToContent },
         });
-        this.scheduleIfNeeded(actions);
+        if (this.isRejectedPending()) {
+          // Keep the rejected local edit on screen, but do not auto-retry it
+          // just because the socket reconnected and merged a new init.
+          this.status = "error";
+          actions.push({ type: "cancel-save" });
+        } else {
+          this.status = "saving";
+          this.scheduleIfNeeded(actions);
+        }
         return this.result(actions);
       }
       // Local work is already represented by the incoming server scene.
       this.localAll = incoming;
       this.localFiles = files;
       this.localSig = incomingSig;
+      this.pendingRejected = false;
       this.status = "live";
       actions.push(
         {
@@ -361,6 +385,7 @@ export class SyncEngine {
     this.localAll = incoming;
     this.localFiles = files;
     this.localSig = incomingSig;
+    this.pendingRejected = false;
     this.status = "live";
     actions.push(
       {
@@ -385,7 +410,11 @@ export class SyncEngine {
       this.inFlight.splice(0, echoIndex + 1);
       this.serverSig = incomingSig;
       if (this.localSig === incomingSig) {
+        this.pendingRejected = false;
         this.status = this.readonlyState ? "readonly" : this.inFlight.length ? "saving" : "live";
+        actions.push({ type: "cancel-save" });
+      } else if (this.isRejectedPending()) {
+        this.status = "error";
         actions.push({ type: "cancel-save" });
       } else {
         this.status = "saving";
@@ -397,7 +426,11 @@ export class SyncEngine {
     // Already acked (saved + broadcast arrive in either order): nothing new.
     if (incomingSig === this.serverSig) {
       if (this.localSig === incomingSig) {
+        this.pendingRejected = false;
         this.status = this.readonlyState ? "readonly" : "live";
+        actions.push({ type: "cancel-save" });
+      } else if (this.isRejectedPending()) {
+        this.status = "error";
         actions.push({ type: "cancel-save" });
       } else {
         this.status = this.readonlyState ? "readonly" : "saving";
@@ -408,6 +441,7 @@ export class SyncEngine {
 
     if (this.readonlyState) {
       this.serverSig = incomingSig;
+      this.pendingRejected = false;
       if (this.localSig === incomingSig) {
         actions.push({ type: "cancel-save" });
         return this.result(actions);
@@ -430,6 +464,7 @@ export class SyncEngine {
     if (incomingSig === this.localSig) {
       this.serverSig = incomingSig;
       this.inFlight = [];
+      this.pendingRejected = false;
       this.localFiles = { ...files, ...this.localFiles } as Files;
       this.status = "live";
       actions.push({ type: "cancel-save" });
@@ -444,6 +479,7 @@ export class SyncEngine {
       this.localFiles = files;
       this.localSig = incomingSig;
       this.inFlight = [];
+      this.pendingRejected = false;
       this.status = "live";
       actions.push({
         type: "apply-scene",
@@ -462,11 +498,23 @@ export class SyncEngine {
     this.localSig = mergedSig;
 
     if (mergedSig === incomingSig) {
+      this.pendingRejected = false;
       this.status = "live";
       actions.push(
         {
           type: "apply-scene",
           scene: { elements: incoming, files, sig: incomingSig, initial: false, fitToContent: false },
+        },
+        { type: "cancel-save" },
+      );
+    } else if (this.isRejectedPending()) {
+      // A remote scene merged with a rejected local edit must not turn into
+      // an automatic retry of the rejected scene.
+      this.status = "error";
+      actions.push(
+        {
+          type: "apply-scene",
+          scene: { elements: merged, files: mergedFiles, sig: mergedSig, initial: false, fitToContent: false },
         },
         { type: "cancel-save" },
       );
@@ -486,12 +534,16 @@ export class SyncEngine {
     const acked = this.inFlight.shift();
     if (acked !== undefined) this.serverSig = acked;
     this.lastSavedAt = this.now();
+    if (!this.hasUnsynced()) this.pendingRejected = false;
     if (this.readonlyState) {
       this.status = "readonly";
       actions.push({ type: "cancel-save" });
       return this.result(actions);
     }
-    if (this.hasUnsynced()) {
+    if (this.isRejectedPending()) {
+      this.status = "error";
+      actions.push({ type: "cancel-save" });
+    } else if (this.hasUnsynced()) {
       this.status = "saving";
       this.scheduleIfNeeded(actions);
     } else {
@@ -506,7 +558,25 @@ export class SyncEngine {
       this.readonlyState = true;
       this.status = "readonly";
       this.inFlight = [];
+      this.pendingRejected = false;
       return this.result([{ type: "cancel-save" }]);
+    }
+    if (error === "invalid-patch") {
+      // The server rejected the oldest in-flight save (oversized/invalid).
+      // Drop it from the in-flight queue so a later `saved`/`scene` settles
+      // the right snapshot, keep the local scene, and do not auto-retry it.
+      const rejected = this.inFlight.shift();
+      if (rejected !== undefined && rejected === this.localSig) {
+        this.pendingRejected = true;
+      }
+      this.status = "error";
+      const actions: SyncAction[] = [];
+      if (!this.isRejectedPending() && this.needsSend() && this.connected && !this.readonlyState) {
+        actions.push({ type: "schedule-save", delay: SAVE_DEBOUNCE_MS });
+      } else {
+        actions.push({ type: "cancel-save" });
+      }
+      return this.result(actions);
     }
     this.status = "error";
     return this.result();
