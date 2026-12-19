@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Access-control verification: viewer key cannot write, key link still reads."""
 import json
+import os
 import urllib.error
 import urllib.request
 
-BASE = "https://board.mairapvipproforsure.id.vn"
+PROD_BASE = "https://board.mairapvipproforsure.id.vn"
+BASE = os.environ.get("BASE", PROD_BASE).rstrip("/")
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Safari/537.36"
 
-with open("/opt/data/projects/crab-board/.keys") as fh:
+SECRETS_DIR = os.environ.get("CRAB_SECRETS_DIR") or os.path.expanduser("~/crab-board")
+KEYS_FILE = os.path.join(SECRETS_DIR, ".keys" if BASE == PROD_BASE else ".keys.preview")
+
+with open(KEYS_FILE) as fh:
     keys = dict(line.strip().split("=", 1) for line in fh if "=" in line)
 
 
