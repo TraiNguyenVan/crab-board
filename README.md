@@ -71,6 +71,32 @@ Other safeguards:
 
 - A viewer's `POST /api/save` returns `403 { "error": "read-only" }`; viewer WebSocket saves get
   an `error` message. File, thumbnail and restore writes are also refused for `view` access.
+- Incoming patches (v1 `/api/save` and `save`, v2 `patch`) are validated before merging. Each
+  element must have a non-empty id of at most 256 UTF-8 bytes, safe integer `version` and
+  `versionNonce` in `0..2147483647`, and optional boolean `isDeleted`. v2 patches accept at most
+  2000 elements, each serialized element at most 128 KiB UTF-8 and the serialized elements array
+  at most 2 MiB UTF-8. v1 whole-scene saves use separate, larger limits so legacy boards keep working:
+  at most 20000 elements, each at most 512 KiB and the summed elements at most 6 MiB; `files` at
+  most 500 entries and 8 MiB serialized, and `appState` at most 256 KiB serialized. A v1 save
+  with no `elements` field defaults it to `[]`, so files/appState-only saves still apply.
+- A v1 save may resend an individually invalid legacy element only when its full JSON value matches
+  the stored payload; that record is omitted from the merge so unrelated valid edits can proceed.
+  New or changed invalid elements remain rejected. The room looks up only invalid element IDs from
+  the bounded save, using chunks of at most 100; element-count, aggregate-byte and raw request/frame
+  limits still apply to the complete save.
+- Raw size guards run before parsing: v1 `/api/save` bodies and v1 WebSocket frames are capped
+  at 16 MiB (`413 { "error": "save too large" }` over HTTP; `invalid-patch` over WebSocket), and
+  v2 WebSocket frames at 4 MiB. An oversized frame only gets an `invalid-patch` reply when it is
+  a v1 `save` or v2 `patch`; oversized `cursor`, `ping` or unknown frames are ignored, never
+  mislabelled as a rejected patch.
+- Invalid patches are rejected whole without changing the scene: HTTP returns
+  `400 { "error": "invalid-patch" }` (malformed JSON body is `400 { "error": "bad json" }`), and
+  WebSockets send `{ "type": "error", "error": "invalid-patch" }`. Individual element violations
+  add an optional bounded `invalidIds: string[]` (up to 20 ids); v2 aggregate violations (element
+  count or total bytes) add optional `"split": true` so the client can retry with smaller
+  batches. Error, `saved` and `ack` replies all go through the room's exclusive queue, so they
+  follow the order frames were received even when a valid frame is still saving.
+  Legacy stored scenes with missing version metadata remain readable and importable (`0` defaults).
 - Uploaded files are JSON bodies capped at 2 MB (`PUT /api/file`), and thumbnails are SVGs capped
   at 80 KB (`PUT /api/board/thumb`). The thumbnail sanitizer rejects `<script`, `on*=`
   attributes, `javascript:` URLs and `<foreignObject`, and `GET` serves thumbnails with
@@ -203,7 +229,7 @@ Scene, files, thumbnails and history:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/scene?board=...` | `{ rev, elements, files, appState }` (v1-compatible scene view) |
-| `POST` | `/api/save?board=...` | body `{ elements, files, appState? }`; edit only, returns `{ rev }`; viewer -> `403 read-only` |
+| `POST` | `/api/save?board=...` | body `{ elements?, files?, appState? }` (missing `elements` = `[]`); edit only, returns `{ rev }`; viewer -> `403 read-only`; invalid patch -> `400 invalid-patch` (optional `invalidIds`); malformed JSON -> `400 bad json`; body > 16 MiB -> `413 save too large` |
 | `WS` | `/api/ws?board=...[&k=...]` | WebSocket sync; add `&v=2` for the v2 protocol, omit for v1 |
 | `GET` | `/api/file?board=...&id=...` | stored file JSON body, private immutable cache (`max-age=31536000`) |
 | `PUT` | `/api/file?board=...&id=...` | edit only; body `{ mimeType, dataURL, created, ... }` (JSON, <= 2 MB; otherwise `413`) |
@@ -222,7 +248,12 @@ the client falls back to v1. v1 and v2 sockets can be connected to the same room
 ### v1 (compatibility)
 
 Used by old tabs and available for rollback; a v1 `save` treats its elements as a patch (merged
-by version), while v1 sockets receive a whole `scene` after every change.
+by version), while v1 sockets receive a whole `scene` after every change. A save that changes
+nothing (`elements` all lose to stored versions, files identical, appState identical) still
+returns `saved` and echoes the scene but keeps the current `rev` and `seq` instead of advancing
+them; a save with no `elements` defaults to `[]`, and a file or appState change still advances
+both. An invalid save returns `{ type: "error", error: "invalid-patch", invalidIds? }` without
+writing; v1 never sends `split`. A raw save frame over 16 MiB gets the same error before parsing.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
@@ -240,9 +271,18 @@ by version), while v1 sockets receive a whole `scene` after every change.
 Authoritative TypeScript types are in `shared/protocol.ts`. A `patch` merges per element: an
 incoming element wins if `version > stored.version`, or on an equal version if
 `versionNonce < stored.versionNonce` (the same tie-break as Excalidraw's
-`reconcileElements`). Only winning elements are stored and broadcast, and the room's `seq`
-increases on accepted patches. Clients send only elements whose version changed; deletions are
+`reconcileElements`). Only winning elements are stored and broadcast; `seq` (and `rev`) increases
+only when at least one element wins, and a losing or empty valid patch is acked with the current
+`seq` without a bump or broadcast. Clients send only elements whose version changed; deletions are
 elements with `isDeleted: true`, and the browser batches outgoing patches roughly every 120 ms.
+A valid v2 patch is acknowledged even when no elements win; an invalid patch gets
+`{ type: "error", error: "invalid-patch", invalidIds?, split? }` without an ack or state change.
+Individual element violations list up to 20 offending element ids in `invalidIds`; aggregate
+violations (more than 2000 elements or over 2 MiB of elements) set `split: true` so the client
+can send smaller batches. A raw v2 frame over 4 MiB is rejected as `invalid-patch` with
+`split: true` only if it is a `patch`; oversized non-patch frames are ignored. Replies are queued
+with acks/saved in receive order. When a v2 patch is stored, the room builds the v1 whole-scene
+echo only if at least one legacy v1 socket is connected.
 
 Client -> room:
 
@@ -266,7 +306,7 @@ Room -> client:
 | `idle` | `{ id }` | another peer's cursor went idle |
 | `restored` | `{ seq, snapshotId, by }` | a history snapshot was restored; a `patch` with the restored elements follows |
 | `deleted` | `{}` | board was deleted; socket closes with `4404` |
-| `error` | `{ error }` | e.g. `read-only` for a viewer patch |
+| `error` | `{ error, invalidIds?, split? }` | e.g. `read-only` for a viewer patch, or `invalid-patch` with optional hints |
 | `pong` | `{}` | reply to `ping` |
 
 Peer ids are per-socket, so one user with two tabs appears as two peers; colors are derived from
@@ -285,10 +325,19 @@ Snapshots: after a change the room sets a 30-second alarm; the alarm snapshots i
 changed. A change also snapshots immediately when there is no snapshot yet or the last one is
 more than 5 minutes old. Snapshots contain live (non-deleted) elements, are gzipped, and only the
 50 newest are retained. Restoring a snapshot first snapshots the current state (the returned
-`undoSnapshotId`), then writes each snapshot element with `version = current version + 1` and a
-fresh nonce, marks shapes absent from the snapshot as deleted, bumps `seq`/`rev`, and broadcasts
-`restored` followed by a `patch`. Deleted-element tombstones older than 7 days are removed during
-the history alarm.
+`undoSnapshotId`), then writes each snapshot element once with `version = stored version + 1` and a
+fresh nonce (duplicate ids in a malformed snapshot payload are ignored rather than written
+twice), marks shapes absent from the snapshot as deleted, bumps `seq`/`rev`, and broadcasts
+`restored` followed by a `patch`. Deleted-element tombstones older than 7 days are compacted
+during the history alarm: their `json` payload is cleared and `at` reset, while `id`, `version`,
+`nonce` and `deleted` stay in `el`. Compaction is permanent — rows are never deleted afterwards,
+so `el` keeps one row per element id the board has ever seen. Compacted tombstones are omitted
+from scenes and snapshots but still participate in merge version lookups, so stale replays lose
+and a restore bumps above the last deleted version.
+
+Version lookups for incoming patches query only the ids those patches mention, with `IN`
+statements chunked at 100 bound parameters (both v1 saves and v2 patches), instead of scanning
+the whole `el` table.
 
 Migration from the old room storage: on first load/use, if `kv.migrated` is not set and a legacy
 KV `doc` value exists, the room imports its elements (applying the same winning-version rule),

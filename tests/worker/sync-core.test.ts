@@ -258,6 +258,152 @@ describe("SyncEngine edit flow", () => {
     expect(viaClose.localChange([el("a", 1)], {}).status).toBe("error");
   });
 
+  it("handles invalid-patch without false saved state, retry loop or lost local scene", () => {
+    const engine = new SyncEngine({ view: false, now: () => 999 });
+    engine.onOpen();
+    engine.onMessage(initMsg([el("a", 1)]));
+
+    const big = [el("a", 1), el("oversized", 1)];
+    expect(engine.localChange(big, {}).actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    const first = done(engine, big);
+    expect(first.sent).toHaveLength(1);
+    expect(first.result.status).toBe("saving");
+
+    const err = engine.onMessage({ type: "error", error: "invalid-patch" });
+    expect(err.status).toBe("error");
+    expect(err.lastSavedAt).toBeNull();
+    expect(err.actions).toContainEqual({ type: "cancel-save" });
+    expect(engine.debugState().inFlight).toEqual([]);
+
+    // Same rejected snapshot is neither resaved nor auto-queued.
+    const again = done(engine, big);
+    expect(again.sent).toHaveLength(0);
+    expect(again.result.status).toBe("error");
+
+    // A remote scene merges with the rejected local edit, but is not saved back.
+    const remote = engine.onMessage(sceneMsg([el("a", 1), el("theirs", 1)]));
+    const apply = remote.actions.find((a) => a.type === "apply-scene");
+    expect(apply && apply.type === "apply-scene" ? apply.scene.elements.map((e) => e.id) : []).toEqual([
+      "a",
+      "oversized",
+      "theirs",
+    ]);
+    expect(remote.status).toBe("error");
+    expect(remote.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(remote.actions).toContainEqual({ type: "cancel-save" });
+    expect(done(engine, []).sent).toHaveLength(0);
+
+    // A genuinely new local scene is allowed to try again and can be saved.
+    const smaller = [el("a", 2), el("theirs", 1)];
+    const change = engine.localChange(smaller, {});
+    expect(change.status).toBe("saving");
+    expect(change.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    const retry = done(engine, smaller);
+    expect(retry.sent).toHaveLength(1);
+    expect((retry.sent[0] as Extract<V1ClientMsg, { type: "save" }>).elements.map((e) => e.id)).toEqual(["a", "theirs"]);
+    expect(engine.onMessage({ type: "saved", rev: "3" }).status).toBe("saved");
+  });
+
+  it("retries a rejected scene on reconnect, stops after rejection, and resets on new edits", () => {
+    const engine = new SyncEngine({ view: false });
+    engine.onOpen();
+    engine.onMessage(initMsg([el("a", 1)]));
+    const first = [el("a", 2)];
+    engine.localChange(first, {});
+    expect(done(engine, first).sent).toHaveLength(1);
+    expect(engine.onMessage({ type: "error", error: "invalid-patch" }).status).toBe("error");
+
+    engine.onClose(1006);
+    engine.onOpen();
+    const retryInit = engine.onMessage(initMsg([el("a", 1)]));
+    expect(retryInit.status).toBe("saving");
+    expect(retryInit.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    const retry = done(engine, []);
+    expect(retry.sent).toHaveLength(1);
+    expect((retry.sent[0] as Extract<V1ClientMsg, { type: "save" }>).elements.map((e) => [e.id, e.version])).toEqual([
+      ["a", 2],
+    ]);
+
+    // Rejected again: reconnect no longer auto-retries until the scene changes.
+    expect(engine.onMessage({ type: "error", error: "invalid-patch" }).status).toBe("error");
+    engine.onClose(1006);
+    engine.onOpen();
+    const noLoop = engine.onMessage(initMsg([el("a", 1)]));
+    expect(noLoop.status).toBe("error");
+    expect(noLoop.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, []).sent).toHaveLength(0);
+
+    // A genuinely new local scene resets the bounded retry allowance.
+    const next = [el("a", 3)];
+    const changed = engine.localChange(next, {});
+    expect(changed.status).toBe("saving");
+    expect(changed.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, next).sent).toHaveLength(1);
+    expect(engine.onMessage({ type: "saved", rev: "4" }).status).toBe("saved");
+  });
+
+  it("drops a rejected save from the in-flight queue so a later saved settles the right snapshot", () => {
+    const engine = new SyncEngine({ view: false, now: () => 123 });
+    engine.onOpen();
+    engine.onMessage(initMsg([el("a", 1)]));
+
+    const first = [el("a", 2)];
+    const second = [el("a", 3)];
+    engine.localChange(first, {});
+    expect(done(engine, first).sent).toHaveLength(1);
+    engine.localChange(second, {});
+    expect(done(engine, second).sent).toHaveLength(1);
+    expect(engine.debugState().inFlight).toEqual([sceneSignature(first), sceneSignature(second)]);
+
+    const err = engine.onMessage({ type: "error", error: "invalid-patch" });
+    expect(err.status).toBe("error");
+    expect(engine.debugState().inFlight).toEqual([sceneSignature(second)]);
+
+    const saved = engine.onMessage({ type: "saved", rev: "4" });
+    expect(saved.status).toBe("saved");
+    expect(saved.lastSavedAt).toBe(123);
+    expect(engine.debugState().serverSig).toBe(sceneSignature(second));
+    expect(engine.debugState().inFlight).toEqual([]);
+  });
+
+  it("keeps a rejected local scene across reconnect without auto-retrying it once the bounded retry is spent", () => {
+    const engine = new SyncEngine({ view: false });
+    engine.onOpen();
+    engine.onMessage(initMsg([el("a", 1)]));
+    const local = [el("a", 2)];
+    engine.localChange(local, {});
+    expect(done(engine, local).sent).toHaveLength(1);
+    engine.onMessage({ type: "error", error: "invalid-patch" });
+
+    engine.onClose(1006);
+    expect(engine.getState().status).toBe("offline");
+    engine.onOpen();
+    // First reconnect gets one bounded automatic retry and sends it.
+    const firstInit = engine.onMessage(initMsg([el("a", 1)]));
+    const firstApply = firstInit.actions.find((a) => a.type === "apply-scene");
+    expect(firstApply && firstApply.type === "apply-scene" ? firstApply.scene.elements.map((e) => [e.id, e.version]) : []).toEqual([
+      ["a", 2],
+    ]);
+    expect(firstInit.status).toBe("saving");
+    expect(firstInit.actions).toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(done(engine, []).sent).toHaveLength(1);
+
+    // The retry is rejected too: the budget is spent, so another reconnect
+    // must preserve the scene without entering an automatic rejection loop.
+    engine.onMessage({ type: "error", error: "invalid-patch" });
+    engine.onClose(1006);
+    engine.onOpen();
+    const secondInit = engine.onMessage(initMsg([el("a", 1)]));
+    const secondApply = secondInit.actions.find((a) => a.type === "apply-scene");
+    expect(secondApply && secondApply.type === "apply-scene" ? secondApply.scene.elements.map((e) => [e.id, e.version]) : []).toEqual([
+      ["a", 2],
+    ]);
+    expect(secondInit.status).toBe("error");
+    expect(secondInit.actions).not.toContainEqual({ type: "schedule-save", delay: 600 });
+    expect(secondInit.actions).toContainEqual({ type: "cancel-save" });
+    expect(done(engine, []).sent).toHaveLength(0);
+  });
+
   it("keeps the scene when an empty init has no elements to fit", () => {
     const engine = new SyncEngine({ view: false });
     engine.onOpen();

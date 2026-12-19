@@ -176,16 +176,16 @@ describe("v2 merge, ack and persistence", () => {
       elements: [el1],
     });
 
-    // Stale patch: still acked with the next seq, but no winner and no broadcast.
+    // Stale patch: acked with the current seq, no bump, no winner and no broadcast.
     b.send({ type: "patch", elements: [{ id: "e1", version: 1, versionNonce: 20, type: "stale" }] });
-    expect(await b.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 2 });
+    expect(await b.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 1 });
 
     // Same version with a lower nonce wins the tie-break.
     b.send({ type: "patch", elements: [{ id: "e1", version: 1, versionNonce: 5, type: "tie" }] });
-    expect(await b.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 3 });
+    expect(await b.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 2 });
     expect(await a.next((m) => m.type === "patch")).toEqual({
       type: "patch",
-      seq: 3,
+      seq: 2,
       from: bInit.you.id,
       elements: [{ id: "e1", version: 1, versionNonce: 5, type: "tie" }],
     });
@@ -194,23 +194,23 @@ describe("v2 merge, ack and persistence", () => {
     // A deletion is a normal winning element.
     const tombstone = { id: "e1", version: 2, versionNonce: 99, isDeleted: true };
     a.send({ type: "patch", elements: [tombstone] });
-    expect(await a.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 4 });
+    expect(await a.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 3 });
     expect(await b.next((m) => m.type === "patch")).toMatchObject({
-      seq: 4,
+      seq: 3,
       from: aInit.you.id,
       elements: [tombstone],
     });
 
-    // Empty patch is valid and gets an ack.
+    // Empty patch is valid and gets an ack with the current seq.
     a.send({ type: "patch", elements: [] });
-    expect(await a.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 5 });
+    expect(await a.next((m) => m.type === "ack")).toEqual({ type: "ack", seq: 3 });
 
     await closeAllSockets();
     await evictAllDurableObjects();
 
     const c = await openSocket<AnyMsg>(`/api/ws?board=${name}&v=2&k=${TEST_EDIT_KEY}`);
     const cInit = await c.next((m) => m.type === "init");
-    expect(cInit.seq).toBe(5);
+    expect(cInit.seq).toBe(3);
     expect(cInit.elements).toEqual([tombstone]);
 
     const scene = (await (

@@ -3,9 +3,15 @@
  *
  * Schema:
  *   el   (id, version, nonce, deleted, at, json)
+ *        compacted tombstones keep id/version/nonce/deleted with json NULL and at 0
  *   file (id, mime, created, data)          -- stored JSON body in data BLOB
  *   snap (id, at, by, count, gz)
  *   kv   (k, v)                              -- seq, rev, appState, thumb, lastSnapAt, migrated, ...
+ *
+ * Compacted tombstones are permanent: compaction clears the payload and
+ * timestamp but never deletes the row, so a stale replay still loses the merge
+ * and a restore can bump above the last deleted version. The table therefore
+ * keeps one row per element id the board has ever seen.
  *
  * The legacy KV `doc` value is imported once and left in place for one release
  * so a rollback can still read it.
@@ -48,6 +54,26 @@ function rowNumber(value: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Deep JSON equality (key order is irrelevant); used for no-op file saves. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    if (a.length !== other.length) return false;
+    return a.every((value, i) => sameJson(value, other[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!(key in right) || !sameJson(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 export interface ElementRow {
   id: string;
   version: number;
@@ -78,6 +104,8 @@ export interface SnapshotRow extends SnapshotMeta {
 export class RoomStore {
   private readonly ctx: DurableObjectState;
   private schemaReady = false;
+
+  static readonly VERSION_LOOKUP_CHUNK = 100;
 
   constructor(ctx: DurableObjectState) {
     this.ctx = ctx;
@@ -258,6 +286,56 @@ export class RoomStore {
     return map;
   }
 
+  /**
+   * Version metadata for only the ids a patch mentions, looked up in chunks of
+   * 100 bound parameters. Includes compacted deleted rows (json IS NULL).
+   */
+  getStoredVersionsFor(ids: readonly string[]): Map<string, StoredVersion> {
+    const unique = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+    const map = new Map<string, StoredVersion>();
+    for (let i = 0; i < unique.length; i += RoomStore.VERSION_LOOKUP_CHUNK) {
+      const chunk = unique.slice(i, i + RoomStore.VERSION_LOOKUP_CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this
+        .sql()
+        .exec<{ id: string; version: number | null; nonce: number | null }>(
+          `SELECT id, version, nonce FROM el WHERE id IN (${placeholders})`,
+          ...chunk,
+        )
+        .toArray();
+      for (const r of rows) {
+        map.set(rowText(r.id), { version: rowNumber(r.version), versionNonce: rowNumber(r.nonce) });
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Raw JSON for stored element payloads named by the caller, queried in the
+   * same bounded chunks as version metadata. Compacted tombstones have no
+   * payload and therefore cannot prove that an incoming legacy record is
+   * unchanged.
+   */
+  getStoredElementJsonFor(ids: readonly string[]): Map<string, string> {
+    const unique = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+    const map = new Map<string, string>();
+    for (let i = 0; i < unique.length; i += RoomStore.VERSION_LOOKUP_CHUNK) {
+      const chunk = unique.slice(i, i + RoomStore.VERSION_LOOKUP_CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this
+        .sql()
+        .exec<{ id: string; json: string | null }>(
+          `SELECT id, json FROM el WHERE id IN (${placeholders}) AND json IS NOT NULL`,
+          ...chunk,
+        )
+        .toArray();
+      for (const row of rows) {
+        if (typeof row.json === "string") map.set(rowText(row.id), row.json);
+      }
+    }
+    return map;
+  }
+
   putElement(el: El, at: number): void {
     const normalized = normalizeEl(el);
     if (!normalized) return;
@@ -282,9 +360,25 @@ export class RoomStore {
     for (const el of winners) this.putElement(el, at);
   }
 
-  deleteTombstonesOlderThan(cutoff: number): number {
-    const before = this.sql().exec<{ n: number }>("SELECT COUNT(*) AS n FROM el WHERE deleted = 1 AND at < ?", cutoff).toArray();
-    this.sql().exec("DELETE FROM el WHERE deleted = 1 AND at < ?", cutoff);
+  /**
+   * Compact deleted rows older than the cutoff: drop their JSON payload and
+   * timestamp but keep id/version/nonce so stale replays still lose the merge
+   * and a restore bumps above the last deleted version.
+   *
+   * Compaction is permanent by design: rows are never deleted afterwards, so
+   * `el` keeps one row per element id the board has ever seen.
+   */
+  compactTombstonesOlderThan(cutoff: number): number {
+    const before = this.sql()
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM el WHERE deleted = 1 AND at < ? AND json IS NOT NULL",
+        cutoff,
+      )
+      .toArray();
+    this.sql().exec(
+      "UPDATE el SET json = NULL, at = 0 WHERE deleted = 1 AND at < ? AND json IS NOT NULL",
+      cutoff,
+    );
     return rowNumber(before[0]?.n, 0);
   }
 
@@ -334,6 +428,24 @@ export class RoomStore {
 
   putFile(id: string, body: StoredFileBody): void {
     this.writeFileRow(id, body);
+  }
+
+  /**
+   * Store a v1 save's file only when its content actually differs, so a legacy
+   * client that resends every file on each save does not look like a change.
+   * The row id is the identity; any other field is compared.
+   */
+  putFileIfChanged(id: string, body: StoredFileBody): boolean {
+    const existing = this.getFile(id);
+    if (existing) {
+      const left: Record<string, unknown> = { ...existing };
+      const right: Record<string, unknown> = { ...body };
+      delete left.id;
+      delete right.id;
+      if (sameJson(left, right)) return false;
+    }
+    this.writeFileRow(id, body);
+    return true;
   }
 
   getFile(id: string): StoredFileBody | null {

@@ -618,6 +618,229 @@ describe("v2 client over a mock WebSocket", () => {
     h.client.dispose();
   });
 
+  it("handles invalid-patch without false saved state, lost edits or automatic retries", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init({ elements: [el("server", 1, 1)] }));
+    h.client.localChange([el("server", 1, 1), el("big", 1, 1)], {});
+    h.clock.advance(120);
+    const patches = () => ws.sentJson().filter((m) => m.type === "patch");
+    expect(patches()).toHaveLength(1);
+    const stateBeforeError = h.states.length;
+
+    ws.receive({ type: "error", error: "invalid-patch" });
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.getState().lastSavedAt).toBeNull();
+    expect(h.client.debugState().pending).toEqual(["big"]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+    expect(h.states.slice(stateBeforeError).some((s) => s.status === "saved" || s.status === "live")).toBe(false);
+
+    // No timer-triggered retry of the rejected batch.
+    h.clock.advance(2000);
+    expect(patches()).toHaveLength(1);
+    expect(h.client.getState().status).toBe("error");
+
+    // An unrelated remote patch also must not retry the rejected local edit.
+    ws.receive({ type: "patch", seq: 1, from: "peer", elements: [el("remote", 1, 1)] });
+    expect(h.client.debugState().pending).toEqual(["big"]);
+    expect(h.client.getState().status).toBe("error");
+    h.clock.advance(2000);
+    expect(patches()).toHaveLength(1);
+
+    // A real new local edit is sent and can be saved normally.
+    h.client.localChange([el("server", 1, 1), el("big", 2, 5), el("remote", 1, 1)], {});
+    h.clock.advance(120);
+    const sent = patches();
+    expect(sent).toHaveLength(2);
+    expect((sent[1].elements as El[]).map((e) => [e.id, e.version])).toEqual([["big", 2]]);
+    ws.receive({ type: "ack", seq: 2 });
+    expect(h.client.getState().status).toBe("saved");
+    expect(h.client.debugState().pending).toEqual([]);
+    h.client.dispose();
+  });
+
+  it("does not retry pending edits when a generic invalid-patch has no matching flight", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init());
+    h.client.localChange([el("a", 1, 1)], {});
+
+    // A stale or malformed generic error cannot be matched to an in-flight
+    // frame, so keep the edit locally and cancel its pending flush.
+    ws.receive({ type: "error", error: "invalid-patch" });
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.debugState().pending).toEqual(["a"]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+    h.clock.advance(2000);
+    expect(ws.sentJson().filter((m) => m.type === "patch")).toHaveLength(0);
+    h.client.dispose();
+  });
+
+  it("recovers valid siblings when invalid-patch lists invalidIds", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init());
+    h.client.localChange([el("good", 1, 2), el("bad", 1, 3)], {});
+    h.clock.advance(120);
+    const patches = () =>
+      ws.sentJson().filter((m) => m.type === "patch") as Array<{ elements: El[] }>;
+    expect(patches()).toHaveLength(1);
+    expect(patches()[0].elements.map((e) => e.id)).toEqual(["good", "bad"]);
+
+    ws.receive({ type: "error", error: "invalid-patch", invalidIds: ["bad"] });
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.getState().lastSavedAt).toBeNull();
+    expect(h.client.debugState().pending).toEqual(["good", "bad"]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+
+    // Only the valid sibling is resent; the rejected version is not retried.
+    h.clock.advance(120);
+    expect(patches()).toHaveLength(2);
+    expect(patches()[1].elements.map((e) => e.id)).toEqual(["good"]);
+    ws.receive({ type: "ack", seq: 1 });
+    expect(h.client.debugState().pending).toEqual(["bad"]);
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.debugState().sent.good).toEqual({ version: 1, versionNonce: 2 });
+    expect(h.client.debugState().sent.bad).toBeUndefined();
+
+    h.clock.advance(2000);
+    expect(patches()).toHaveLength(2);
+    h.client.dispose();
+  });
+
+  it("handles two in-flight batches when a valid one is followed by an invalid one", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init({ elements: [el("a", 1, 1)] }));
+    h.client.localChange([el("a", 2, 2)], {});
+    h.clock.advance(120); // valid batch: a v2
+    h.client.localChange([el("a", 3, 3)], {});
+    h.clock.advance(120); // invalid batch: a v3
+    const patches = () => ws.sentJson().filter((m) => m.type === "patch");
+    expect(patches()).toHaveLength(2);
+
+    // The invalid later batch errors after the older valid batch is acked.
+    ws.receive({ type: "ack", seq: 1 });
+    expect(h.client.debugState().inFlight).toHaveLength(1);
+    expect(h.client.debugState().inFlight[0]).toEqual([
+      { id: "a", version: 3, versionNonce: 3 },
+    ]);
+    expect(h.client.debugState().sent.a).toEqual({ version: 2, versionNonce: 2 });
+
+    ws.receive({ type: "error", error: "invalid-patch", invalidIds: ["a"] });
+    expect(h.client.debugState().inFlight).toEqual([]);
+    expect(h.client.debugState().pending).toEqual(["a"]);
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.debugState().sent.a).toEqual({ version: 2, versionNonce: 2 });
+
+    h.clock.advance(2000);
+    expect(patches()).toHaveLength(2);
+    h.client.dispose();
+  });
+
+  it("splits an oversized batch into smaller frames after split:true", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init());
+    const all = [el("a", 1, 1), el("b", 1, 2), el("c", 1, 3), el("d", 1, 4)];
+    h.client.localChange(all, {});
+    h.clock.advance(120);
+    const patches = () =>
+      ws.sentJson().filter((m) => m.type === "patch") as Array<{ elements: El[] }>;
+    expect(patches()).toHaveLength(1);
+    expect(patches()[0].elements).toHaveLength(4);
+
+    ws.receive({ type: "error", error: "invalid-patch", split: true });
+    expect(h.client.getState().status).toBe("saving");
+    expect(h.client.debugState().inFlight).toEqual([]);
+
+    h.clock.advance(120);
+    const frames = patches().slice(1);
+    expect(frames.length).toBeGreaterThan(1);
+    expect(frames.flatMap((f) => f.elements.map((e) => e.id))).toEqual(["a", "b", "c", "d"]);
+    expect(frames.every((f) => f.elements.length <= 2)).toBe(true);
+
+    for (let i = 0; i < frames.length; i++) ws.receive({ type: "ack", seq: i + 1 });
+    expect(h.client.getState().status).toBe("saved");
+    expect(h.client.debugState().pending).toEqual([]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+    for (const e of all) {
+      expect(h.client.debugState().sent[e.id]).toEqual({
+        version: e.version,
+        versionNonce: e.versionNonce,
+      });
+    }
+    h.client.dispose();
+  });
+
+  it("bounds repeated split rejections instead of retrying forever", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init());
+    h.client.localChange([el("a", 1, 1), el("b", 1, 2)], {});
+    h.clock.advance(120);
+    const patches = () => ws.sentJson().filter((m) => m.type === "patch");
+    expect(patches()).toHaveLength(1);
+
+    ws.receive({ type: "error", error: "invalid-patch", split: true });
+    h.clock.advance(120);
+    expect(patches()).toHaveLength(3); // split into two singleton frames
+
+    ws.receive({ type: "error", error: "invalid-patch", split: true });
+    ws.receive({ type: "error", error: "invalid-patch", split: true });
+    expect(h.client.debugState().pending).toEqual(["a", "b"]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+    expect(h.client.getState().status).toBe("error");
+
+    h.clock.advance(5000);
+    expect(patches()).toHaveLength(3);
+    h.client.dispose();
+  });
+
+  it("drops a rejected batch from the ack queue so a later ack settles the right patch", () => {
+    const h = makeHarness();
+    const ws = openInit(h, v2Init({ elements: [el("a", 1, 1)] }));
+    h.client.localChange([el("a", 2, 5)], {});
+    h.clock.advance(120);
+    h.client.localChange([el("a", 3, 6)], {});
+    h.clock.advance(120);
+    expect(ws.sentJson().filter((m) => m.type === "patch")).toHaveLength(2);
+
+    // First batch (a v2) is rejected; the second batch (a v3) is later acked.
+    ws.receive({ type: "error", error: "invalid-patch" });
+    expect(h.client.getState().status).toBe("error");
+    expect(h.client.debugState().inFlight).toHaveLength(1);
+    expect(h.client.debugState().pending).toEqual(["a"]);
+
+    ws.receive({ type: "ack", seq: 2 });
+    expect(h.client.getState().status).toBe("saved");
+    expect(h.client.debugState().pending).toEqual([]);
+    expect(h.client.debugState().inFlight).toEqual([]);
+    expect(h.client.debugState().sent.a).toEqual({ version: 3, versionNonce: 6 });
+    h.client.dispose();
+  });
+
+  it("keeps a rejected pending edit across reconnect without auto-retrying it", () => {
+    const h = makeHarness();
+    const ws1 = openInit(h, v2Init({ elements: [el("a", 1, 1)] }));
+    h.client.localChange([el("a", 2, 5)], {});
+    h.clock.advance(120);
+    ws1.receive({ type: "error", error: "invalid-patch" });
+    expect(h.client.getState().status).toBe("error");
+
+    ws1.serverClose(1006);
+    expect(h.client.getState().status).toBe("offline");
+    h.clock.advance(500);
+    const ws2 = h.lastSocket();
+    ws2.open();
+    h.resetActions();
+    ws2.receive(v2Init({ seq: 4, elements: [el("a", 1, 1)] }));
+
+    const initAction = [...h.actions()].reverse().find((a) => (a.action as { type: string }).type === "init")?.action as
+      | { elements: El[] }
+      | undefined;
+    expect(initAction?.elements.find((e) => e.id === "a")?.version).toBe(2);
+    expect(h.client.getState().status).toBe("error");
+    h.clock.advance(1000);
+    expect(ws2.sentJson().filter((m) => m.type === "patch")).toHaveLength(0);
+    expect(h.client.debugState().pending).toEqual(["a"]);
+    h.client.dispose();
+  });
+
   it("reconnects with 0.5, 1, 2 s backoff and keeps pending edits", () => {
     const h = makeHarness();
     const ws1 = openInit(h, v2Init());

@@ -12,7 +12,13 @@ import { sceneOrder } from "../../shared/protocol";
  *    reconnect (a local element only stays pending if it beats the server copy
  *    with the same `incomingWins` rule the room uses);
  *  - the server acks every valid patch, even when no element won the merge, so
- *    an `ack` always settles the oldest in-flight batch;
+ *    an `ack` always settles the oldest in-flight batch in send order;
+ *  - a rejected patch (`error: "invalid-patch"`) settles the matching
+ *    in-flight batch without acking it. Optional `invalidIds` marks only those
+ *    element versions rejected and resends valid siblings; optional `split:true`
+ *    re-sends the batch in smaller frames with a shrinking, bounded budget.
+ *    Without metadata the oldest batch is kept pending locally and not retried
+ *    automatically until the user changes it;
  *  - incoming `patch` frames only contain winners; stale local pending copies
  *    lose to them, newer local copies stay pending;
  *  - viewers (`view`/`level: "view"`) never send patches, cursors or files;
@@ -34,6 +40,17 @@ import { incomingWins } from "../../shared/protocol";
 export const PATCH_DEBOUNCE_MS = 120;
 /** Outgoing cursor rate: at most 20 per second (the room caps at 25). */
 export const CURSOR_MIN_INTERVAL_MS = 50;
+
+/** Mirrors the room's patch limits so oversized edits are chunked before sending. */
+const SERVER_MAX_PATCH_ELEMENTS = 2000;
+const SERVER_MAX_PATCH_BYTES = 2 * 1024 * 1024;
+const SERVER_MAX_ELEMENT_BYTES = 128 * 1024;
+const SERVER_MAX_ELEMENT_ID_BYTES = 256;
+const MAX_VERSION = 0x7fffffff;
+/** Keep one split flush bounded; any remainder is scheduled for the next tick. */
+const MAX_FRAMES_PER_FLUSH = 16;
+
+const textEncoder = new TextEncoder();
 
 export interface V2State {
   status: ConnStatus;
@@ -89,6 +106,14 @@ interface InFlightEntry extends Version {
   id: string;
 }
 
+interface InFlightBatch {
+  entries: InFlightEntry[];
+  /** Serialized bytes of the elements array (including [] and commas). */
+  bytes: number;
+  /** Per-entry local validation guess, used to disambiguate repeated ids. */
+  invalid: boolean[];
+}
+
 export interface V2DebugState {
   status: ConnStatus;
   connected: boolean;
@@ -123,6 +148,36 @@ function copyFiles(files: unknown): Files {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object";
+}
+
+function utf8Bytes(text: string): number {
+  return textEncoder.encode(text).length;
+}
+
+function serializedElement(raw: unknown): { bytes: number; invalid: boolean } {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(raw);
+  } catch {
+    return { bytes: Number.POSITIVE_INFINITY, invalid: true };
+  }
+  const bytes = text === undefined ? 4 : utf8Bytes(text);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { bytes, invalid: true };
+  }
+  const obj = raw as Record<string, unknown>;
+  const validVersion = (v: unknown): boolean =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= MAX_VERSION;
+  const invalid =
+    typeof obj.id !== "string" ||
+    !obj.id ||
+    utf8Bytes(obj.id) > SERVER_MAX_ELEMENT_ID_BYTES ||
+    !validVersion(obj.version) ||
+    !validVersion(obj.versionNonce) ||
+    (obj.isDeleted !== undefined && typeof obj.isDeleted !== "boolean") ||
+    bytes > SERVER_MAX_ELEMENT_BYTES ||
+    !Number.isFinite(bytes);
+  return { bytes, invalid };
 }
 
 export function nonDeletedElements(elements: readonly El[]): El[] {
@@ -217,7 +272,12 @@ export class V2Engine {
   /** Local elements changed since the server confirmed their version. */
   private readonly pending = new Map<string, El>();
   /** Batches of patches sent on this connection, oldest first. */
-  private inFlight: InFlightEntry[][] = [];
+  private inFlight: InFlightBatch[] = [];
+  /** `id:version:versionNonce` keys of rejected pending elements (no auto retry). */
+  private readonly rejected = new Set<string>();
+  /** Adaptive split budget; only ever shrinks so a split loop stays bounded. */
+  private maxBatchElements = SERVER_MAX_PATCH_ELEMENTS;
+  private maxBatchBytes = SERVER_MAX_PATCH_BYTES;
 
   /** Latest files map handed to Excalidraw's onChange. */
   private localFiles: Files = {};
@@ -257,7 +317,7 @@ export class V2Engine {
       readonly: this.readonlyState,
       gone: this.gone,
       pending: [...this.pending.keys()],
-      inFlight: this.inFlight.map((batch) => batch.map((e) => ({ ...e }))),
+      inFlight: this.inFlight.map((batch) => batch.entries.map((e) => ({ ...e }))),
       sent: Object.fromEntries([...this.sent.entries()].map(([id, v]) => [id, { ...v }])),
       knownFiles: [...this.knownFiles],
       availableFiles: [...this.availableFiles],
@@ -280,6 +340,100 @@ export class V2Engine {
     return this.pending.size > 0;
   }
 
+  private versionKey(id: string, ver: Version): string {
+    return `${id}:${ver.version}:${ver.versionNonce}`;
+  }
+
+  private elementKey(el: El): string {
+    return this.versionKey(el.id, versionOf(el));
+  }
+
+  /** Drop rejected markers whose pending element was saved, superseded or removed. */
+  private pruneRejected(): void {
+    const live = new Set<string>();
+    for (const el of this.pending.values()) live.add(this.elementKey(el));
+    for (const key of this.rejected) {
+      if (!live.has(key)) this.rejected.delete(key);
+    }
+  }
+
+  private hasSendablePending(): boolean {
+    for (const el of this.pending.values()) {
+      if (!this.rejected.has(this.elementKey(el))) return true;
+    }
+    return false;
+  }
+
+  private hasRejectedPending(): boolean {
+    for (const el of this.pending.values()) {
+      if (this.rejected.has(this.elementKey(el))) return true;
+    }
+    return false;
+  }
+
+  private inFlightKeys(): Set<string> {
+    const keys = new Set<string>();
+    for (const batch of this.inFlight) {
+      for (const entry of batch.entries) {
+        keys.add(this.versionKey(entry.id, entry));
+      }
+    }
+    return keys;
+  }
+
+  /** True when some valid pending version is neither rejected nor in flight. */
+  private hasUnsentSendablePending(): boolean {
+    const keys = this.inFlightKeys();
+    for (const [id, el] of this.pending) {
+      const key = this.versionKey(id, versionOf(el));
+      if (!this.rejected.has(key) && !keys.has(key)) return true;
+    }
+    return false;
+  }
+
+  private findBatchForInvalidIds(invalidIds: ReadonlySet<string>): number {
+    const matches = (batch: InFlightBatch): boolean =>
+      batch.entries.some((entry) => invalidIds.has(entry.id));
+    // The room serialises invalid-patch replies with acks, so the oldest
+    // in-flight batch is normally the rejected one.
+    if (this.inFlight.length && matches(this.inFlight[0])) return 0;
+    let fallback = -1;
+    let invalidFallback = -1;
+    for (let i = 1; i < this.inFlight.length; i++) {
+      const batch = this.inFlight[i];
+      if (!matches(batch)) continue;
+      fallback = i;
+      for (let j = 0; j < batch.entries.length; j++) {
+        const entry = batch.entries[j];
+        if (invalidIds.has(entry.id) && batch.invalid[j]) {
+          invalidFallback = i;
+          break;
+        }
+      }
+      if (invalidFallback !== -1) return invalidFallback;
+    }
+    return fallback;
+  }
+
+  private findBatchForSplit(): number {
+    // Split errors share the ordered reply queue with acks.
+    return this.inFlight.length ? 0 : -1;
+  }
+
+  /** Halve the frame budget for the rejected batch, never below one element. */
+  private reduceSplitBudget(batch: InFlightBatch): boolean {
+    if (batch.entries.length <= 1) return false;
+    const nextElements = Math.max(1, Math.floor(batch.entries.length / 2));
+    this.maxBatchElements = Math.min(this.maxBatchElements, nextElements);
+    if (batch.bytes > this.maxBatchBytes) {
+      this.maxBatchBytes = Math.min(
+        this.maxBatchBytes,
+        Math.max(1, Math.floor(batch.bytes / 2)),
+      );
+    }
+    return true;
+  }
+
   private idleStatus(): ConnStatus {
     if (this.readonlyState) return "readonly";
     if (!this.connected) return "offline";
@@ -296,6 +450,7 @@ export class V2Engine {
     this.inFlight = [];
     if (this.readonlyState) this.status = "readonly";
     else if (!this.initialized) this.status = "connecting";
+    else if (this.hasRejectedPending() && !this.hasSendablePending()) this.status = "error";
     else if (this.hasPending()) this.status = "saving";
     else this.status = "live";
     return this.result([{ type: "cancel-patch" }]);
@@ -351,6 +506,7 @@ export class V2Engine {
       this.pending.set(el.id, el);
       changed = true;
     }
+    if (changed) this.pruneRejected();
 
     const actions: V2Action[] = [];
     const uploads = this.collectUploads(elements);
@@ -369,6 +525,9 @@ export class V2Engine {
       } else if (this.readonlyState) {
         this.status = "readonly";
         actions.push({ type: "cancel-patch" });
+      } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+        this.status = "error";
+        actions.push({ type: "cancel-patch" });
       } else {
         this.status = "saving";
         actions.push({ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS });
@@ -380,7 +539,7 @@ export class V2Engine {
     return this.result(actions);
   }
 
-  /** Send the changed elements not already in an in-flight batch. */
+  /** Send changed elements not already in flight, splitting oversized frames. */
   flush(send: (msg: C2S) => boolean): V2Result {
     if (this.gone) return this.result();
     const actions: V2Action[] = [{ type: "cancel-patch" }];
@@ -391,33 +550,76 @@ export class V2Engine {
       return this.result(actions);
     }
 
-    const inFlightKeys = new Set<string>();
-    for (const batch of this.inFlight) {
-      for (const entry of batch) {
-        inFlightKeys.add(`${entry.id}:${entry.version}:${entry.versionNonce}`);
-      }
-    }
-
-    const toSend: El[] = [];
-    const entries: InFlightEntry[] = [];
+    const inFlight = this.inFlightKeys();
+    const candidates: Array<{
+      el: El;
+      entry: InFlightEntry;
+      bytes: number;
+      invalid: boolean;
+    }> = [];
     for (const [id, el] of this.pending) {
       const ver = versionOf(el);
-      const key = `${id}:${ver.version}:${ver.versionNonce}`;
-      if (inFlightKeys.has(key)) continue;
-      toSend.push(el);
-      entries.push({ id, ...ver });
+      const key = this.versionKey(id, ver);
+      // Never resend a version the server already rejected; a newer local
+      // edit gets a new key and is sent normally.
+      if (this.rejected.has(key)) continue;
+      if (inFlight.has(key)) continue;
+      const sized = serializedElement(el);
+      candidates.push({
+        el,
+        entry: { id, ...ver },
+        bytes: sized.bytes,
+        invalid: sized.invalid,
+      });
     }
-    if (!toSend.length) return this.result(actions);
+    if (!candidates.length) {
+      if (this.hasRejectedPending() && !this.hasSendablePending()) this.status = "error";
+      return this.result(actions);
+    }
 
-    let sent = false;
-    try {
-      sent = send({ type: "patch", elements: toSend });
-    } catch {
-      sent = false;
+    let sentAny = false;
+    let frames = 0;
+    let index = 0;
+    while (index < candidates.length && frames < MAX_FRAMES_PER_FLUSH) {
+      const elements: El[] = [];
+      const entries: InFlightEntry[] = [];
+      const invalid: boolean[] = [];
+      let bytes = 2; // JSON array brackets
+      while (index < candidates.length) {
+        const next = candidates[index];
+        if (
+          elements.length > 0 &&
+          (elements.length >= this.maxBatchElements ||
+            bytes + 1 + next.bytes > this.maxBatchBytes)
+        ) {
+          break;
+        }
+        bytes = elements.length === 0 ? 2 + next.bytes : bytes + 1 + next.bytes;
+        elements.push(next.el);
+        entries.push(next.entry);
+        invalid.push(next.invalid);
+        index++;
+      }
+      if (!elements.length) break;
+      let sent = false;
+      try {
+        sent = send({ type: "patch", elements });
+      } catch {
+        sent = false;
+      }
+      if (!sent) break;
+      this.inFlight.push({ entries, bytes, invalid });
+      sentAny = true;
+      frames++;
     }
-    if (sent) {
-      this.inFlight.push(entries);
+
+    if (sentAny) {
       this.status = this.readonlyState ? "readonly" : "saving";
+      if (this.hasUnsentSendablePending()) {
+        actions.push({ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS });
+      }
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      this.status = "error";
     }
     return this.result(actions);
   }
@@ -494,7 +696,7 @@ export class V2Engine {
         return this.result([{ type: "cancel-patch" }, { type: "gone" }]);
       case "error": {
         const error = typeof msg.error === "string" ? msg.error : "error";
-        return this.applyError(error);
+        return this.applyError(error, { invalidIds: msg.invalidIds, split: msg.split });
       }
       case "pong":
       default:
@@ -545,11 +747,13 @@ export class V2Engine {
 
     if (this.readonlyState) {
       this.pending.clear();
+      this.rejected.clear();
     } else {
       for (const [id, el] of [...this.pending.entries()]) {
         const serverEl = serverById.get(id);
         if (serverEl && !incomingWins(serverEl, el)) this.pending.delete(id);
       }
+      this.pruneRejected();
     }
 
     const pendingWinners = this.readonlyState ? [] : [...this.pending.values()];
@@ -572,6 +776,9 @@ export class V2Engine {
 
     if (this.readonlyState) {
       this.status = "readonly";
+      actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      this.status = "error";
       actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
@@ -600,6 +807,7 @@ export class V2Engine {
       }
       this.recordServerVersion(el.id, ver);
     }
+    this.pruneRejected();
 
     if (elements.length) actions.push({ type: "apply-patch", elements });
 
@@ -612,6 +820,10 @@ export class V2Engine {
     if (this.readonlyState) {
       this.status = "readonly";
       if (this.hasPending()) actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      // Do not resend rejected elements just because a remote patch arrived.
+      this.status = "error";
+      actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
       if (this.connected && this.synced) actions.push({ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS });
@@ -629,7 +841,7 @@ export class V2Engine {
     const actions: V2Action[] = [];
     const batch = this.inFlight.shift();
     if (batch) {
-      for (const entry of batch) {
+      for (const entry of batch.entries) {
         const pendingEl = this.pending.get(entry.id);
         if (pendingEl && sameVersion(pendingEl, entry)) {
           this.pending.delete(entry.id);
@@ -639,10 +851,16 @@ export class V2Engine {
         this.recordServerVersion(entry.id, entry);
       }
     }
+    this.pruneRejected();
     this.lastSavedAt = this.now();
 
     if (this.readonlyState) {
       this.status = "readonly";
+      actions.push({ type: "cancel-patch" });
+    } else if (this.hasRejectedPending() && !this.hasSendablePending()) {
+      // Something is still unsaved: never show "Saved" while a rejected
+      // local edit remains pending.
+      this.status = "error";
       actions.push({ type: "cancel-patch" });
     } else if (this.hasPending()) {
       this.status = "saving";
@@ -654,12 +872,94 @@ export class V2Engine {
     return this.result(actions);
   }
 
-  private applyError(error: string): V2Result {
+  private applyError(
+    error: string,
+    msg: { invalidIds?: unknown; split?: unknown } = {},
+  ): V2Result {
     if (error === "read-only") {
       this.readonlyState = true;
       this.status = "readonly";
       this.inFlight = [];
       this.pending.clear();
+      this.rejected.clear();
+      return this.result([{ type: "cancel-patch" }]);
+    }
+    if (error === "invalid-patch") {
+      const invalidIds = new Set<string>();
+      if (Array.isArray(msg.invalidIds)) {
+        for (const id of msg.invalidIds) {
+          if (typeof id === "string" && id) invalidIds.add(id);
+        }
+      }
+      const hasInvalidIds = invalidIds.size > 0;
+      const wantsSplit = msg.split === true;
+      let generic = false;
+      let batchIndex = -1;
+      if (hasInvalidIds) {
+        batchIndex = this.findBatchForInvalidIds(invalidIds);
+        if (batchIndex === -1) {
+          generic = true;
+          batchIndex = this.inFlight.length ? 0 : -1;
+        }
+      } else if (wantsSplit) {
+        batchIndex = this.findBatchForSplit();
+      } else {
+        generic = true;
+        batchIndex = this.inFlight.length ? 0 : -1;
+      }
+
+      // An invalid-patch without a matching in-flight frame cannot be tied to
+      // a specific element. Treat the current pending versions as rejected so
+      // a stale or malformed reply cannot start an automatic retry loop.
+      if (batchIndex === -1) generic = true;
+
+      const batch = batchIndex >= 0 ? this.inFlight.splice(batchIndex, 1)[0] : undefined;
+      if (batch) {
+        if (generic) {
+          // No metadata: safe legacy fallback. Keep every element pending but
+          // stop retrying these exact versions automatically.
+          for (const entry of batch.entries) {
+            this.rejected.add(this.versionKey(entry.id, entry));
+          }
+        } else {
+          if (hasInvalidIds) {
+            // Only the versions named by the server are unusable. Valid
+            // siblings stay pending, become sendable again, and are resent.
+            for (const entry of batch.entries) {
+              if (invalidIds.has(entry.id)) {
+                this.rejected.add(this.versionKey(entry.id, entry));
+              }
+            }
+          }
+          if (wantsSplit) {
+            if (!this.reduceSplitBudget(batch) && !hasInvalidIds) {
+              // A single element cannot be split further; reject it instead of
+              // looping on the same rejected frame forever.
+              for (const entry of batch.entries) {
+                this.rejected.add(this.versionKey(entry.id, entry));
+              }
+            }
+          }
+        }
+      } else if (generic) {
+        for (const [id, el] of this.pending) {
+          this.rejected.add(this.versionKey(id, versionOf(el)));
+        }
+      }
+      this.pruneRejected();
+
+      const canResend =
+        this.connected &&
+        this.synced &&
+        !this.readonlyState &&
+        this.hasUnsentSendablePending();
+      if (generic || this.hasRejectedPending()) this.status = "error";
+      else if (this.hasPending() && this.connected && this.synced) this.status = "saving";
+      else this.status = "error";
+
+      if (canResend) {
+        return this.result([{ type: "schedule-patch", delay: PATCH_DEBOUNCE_MS }]);
+      }
       return this.result([{ type: "cancel-patch" }]);
     }
     this.status = "error";
